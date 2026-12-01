@@ -69,6 +69,16 @@ Tested across **Farmer's Delight Refabricated**, **AppleSkin**, **Traveler's Bac
 | :---: | :---: |
 | ![Paper 1.21.4 AuraSkills Card](docs/showcase/paper-1214-auraskills-card.png) | ![NeoForge 1.21.4 Backpacks HUD](docs/showcase/neoforge-1214-backpacks-hud.png) |
 
+#### Cinematic Showcase Studio 2.0 (`record_path`, `record_clip`, `compare_card`)
+
+| Split-Screen Lighting Comparison (`compare_card: split`) | Side-by-Side Vanilla vs Shaders (`spyglass compare`) |
+| :---: | :---: |
+| ![Noon vs Golden Hour Split Card](docs/showcase/studio2-noon-vs-sunset-split.png) | ![Vanilla vs BSL Shaders Side-by-Side](docs/showcase/vanilla-vs-bsl-side-by-side.png) |
+
+| Catmull-Rom Spline Flythrough + `timeSweep` (`record_path`) | Live Interactive GUI Purchase Flow (`record_clip`) |
+| :---: | :---: |
+| ![Sunrise to Sunset Flythrough](docs/showcase/studio2-flythrough.webp) | ![Interactive Shop Clip](docs/showcase/studio2-shop-clip.webp) |
+
 ---
 
 ### 2. [Arcanum v1.12.5](https://github.com/Skullmc1/Arcanum) (Paper 26.3) — Codex GUIs, Live HUD, Particle Trails & `/hat`
@@ -137,23 +147,37 @@ flowchart LR
 3. **Imaging, Linters & Showcase Studio (`@spyglass/imaging` + `@spyglass/mcp`):**
    - **Automated Linters:** Flags `LEAKED_MINIMESSAGE` (`<gradient:...>`), `UNPARSED_PLACEHOLDER` (`%player_name%`), `RAW_LEGACY_COLOR` (`&a`/`§`), `UNTRANSLATED_KEY`, `MISSING_TEXTURE` (`missingno` magenta-black checkerboard pixel scan), and correlated Paper `SERVER_ERROR` stack traces.
    - **Contact Sheets & Overlays:** Stitches multi-slot tooltip contact sheets to save agent vision tokens, and draws `slot_indices` debug overlays for zero-knowledge GUI mapping.
-   - **Showcase Studio:** Generates blurred-backdrop/gradient GUI marketing cards (`showcaseCard`), instant studio pedestals (`build_studio`), auto-framed shots (`frame_box`, `frame_display`), and animated **WebP / GIF / MP4** turntables (`record_orbit` via `ffmpeg`).
+   - **Showcase Studio 2.0:** Generates blurred-backdrop/gradient GUI marketing cards (`showcaseCard`), split-screen & side-by-side comparison banners (`compare_card` / `spyglass compare`), instant studio pedestals (`build_studio`), auto-framed shots (`frame_box`, `frame_display`), orbital turntables (`record_orbit`), Catmull-Rom spline camera flythroughs with `timeSweep` (`record_path`), and live interactive action clips (`record_clip`) exported to **WebP / GIF / MP4** via `ffmpeg`.
+4. **Zero-Config Distribution:** Ships a standalone CLI bundle (`bin/spyglass.mjs`) and automatically downloads & SHA-256-verifies prebuilt Lens mod JARs from GitHub Releases into `~/.spyglass/lens/` when not building from source.
 
 ---
 
 ## Requirements
 
-- **Node.js 22+** and **pnpm**
-- **Java 25+** (required by Minecraft 26.3 & Paper 26.3)
+- **Node.js 20+** *(no pnpm or Gradle required when using `npx github:Skullmc1/Spyglass`)*
+- **Java 25+** for Minecraft `26.3` *(Java 21 for `1.21.4` is auto-provisioned via Adoptium Temurin if needed)*
 - **GPU / OpenGL** (local Windows/macOS desktop environment)
-- **ffmpeg** on `PATH` *(optional — required only for `record_orbit` WebP/GIF/MP4 animations)*
+- **ffmpeg** on `PATH` *(optional — required only for `record_orbit` / `record_path` / `record_clip` WebP/GIF/MP4 animations)*
 
 ---
 
 ## Quick Start
 
+### Option A — Zero-Config One-Command Usage (No Clone or Gradle Needed)
+
 ```bash
-# 1. Install dependencies, build TypeScript packages, and run unit tests
+# Check environment and pre-download MC 26.3 + Fabric/NeoForge/Paper + prebuilt Lens JARs
+npx --yes github:Skullmc1/Spyglass doctor --provision
+
+# Scaffold & run a shotfile inside any Paper plugin, Fabric mod, or NeoForge mod repo
+npx --yes github:Skullmc1/Spyglass init
+npx --yes github:Skullmc1/Spyglass run spyglass.yaml
+```
+
+### Option B — From Source (Contributors)
+
+```bash
+# 1. Install dependencies, build packages + standalone bundle, and run unit tests
 pnpm install
 pnpm build
 pnpm test
@@ -162,7 +186,7 @@ pnpm test
 pnpm spyglass doctor --provision                # MC 26.3 (default)
 pnpm spyglass doctor --mc 1.21.4 --provision    # MC 1.21.4 + auto Temurin JDK 21 if needed
 
-# 3. Build the in-game Lens mods (26.3 and optional 1.21.4) + demo fixture
+# 3. Optional: build the in-game Lens mods locally (otherwise auto-fetched from GitHub Releases)
 ./mods/lens/gradlew -p mods/lens build
 ./mods/lens-neoforge/gradlew -p mods/lens-neoforge build
 ./mods/lens-1.21.4/gradlew -p mods/lens-1.21.4 build
@@ -190,6 +214,7 @@ pnpm spyglass smoke-neoforge
 | `spyglass run <shotfile.yaml> [--update-baselines] [--scene a,b]` | Execute declarative scenes, linters, overlays, cards, clips, and golden baseline diffs |
 | `spyglass watch <shotfile.yaml>` | Keep session alive and re-run whenever your plugin or mod JAR rebuilds |
 | `spyglass diff <base.png> <actual.png> [--out diff.png] [--max 0.5]` | Compare two screenshots and emit a 3-panel diff heatmap |
+| `spyglass compare <left.png> <right.png> --out c.png [--mode split\|side_by_side]` | Render a split-screen or side-by-side showcase comparison card |
 | `spyglass mcp` | Start the Spyglass stdio MCP server for AI coding agents |
 | `spyglass smoke` / `smoke-m1` / `smoke-fabric` / `smoke-neoforge` | Run built-in end-to-end smoke checks across Paper, Fabric, and NeoForge 26.3 |
 
@@ -299,24 +324,27 @@ scenes:
 
 Spyglass ships with a first-class stdio **MCP Server** (`spyglass mcp`) plus dedicated agent instructions in **[AGENTS.md](AGENTS.md)** and **[CLAUDE.md](CLAUDE.md)**.
 
-Add Spyglass to your MCP client config (Antigravity, Claude Code, Cursor, Codex, etc.):
+Add Spyglass to your MCP client config (Antigravity, Claude Code, Cursor, Codex, etc.) — **zero local build required**:
 
 ```json
 {
   "mcpServers": {
     "spyglass": {
-      "command": "node",
-      "args": ["/absolute/path/to/Spyglass/packages/cli/dist/index.js", "mcp"]
+      "command": "npx",
+      "args": ["--yes", "github:Skullmc1/Spyglass", "mcp"]
     }
   }
 }
 ```
 
+*(Or point `"command": "node", "args": ["/path/to/Spyglass/bin/spyglass.mjs", "mcp"]` when running from a local clone.)*
+
 ### Exposed MCP Tools
 - **`spyglass_session`** — `start`, `deploy`/`reload` (keeps client warm!), `status`, `stop`.
-- **`spyglass_run`** — Execute a batched sequence of commands, waits, GUI clicks/hovers, `use_item`, freecam framing, studio building, orbital recording, and captures in one round-trip. Returns MCP PNG image blocks + saved file paths + lint findings + structured `ClientState` + correlated server errors.
-- **`spyglass_inspect`** — Fast zero-screenshot inspection of open GUI slots/lore, scoreboard, bossbars, title, actionbar, recent chat, nearby `Display`/`ArmorStand` entities, lint findings, and server errors.
+- **`spyglass_run`** — Execute a batched sequence of commands, waits, GUI clicks/hovers, `use_item`, `interact_block`, `click_widget`, `type_text`, `press_key`, freecam framing, studio building, `record_orbit`, `record_path` (Catmull-Rom flythrough + `timeSweep`), `record_clip` (live action clip), `compare_card`, and captures in one round-trip.
+- **`spyglass_inspect`** — Fast zero-screenshot inspection of open GUI slots/lore/widgets, scoreboard, bossbars, title, actionbar, recent chat, nearby `Display`/`ArmorStand` entities, lint findings, and server errors.
 - **`spyglass_diff`** — Compare two PNGs and return diff percentage, similarity, and a 3-panel diff heatmap.
+- **`spyglass_compare`** — Render a publication-ready split-screen or side-by-side showcase comparison card from any two PNG files.
 - **`spyglass_run_shotfile`** — Run any declarative `spyglass.yaml` suite reusing the active warm session.
 - **`spyglass_showcase`** — One-call generator for GUI marketing cards (`gui_card`), auto-framed freecam hero shots (`hero_shot`), and orbital turntable clips (`orbit_clip`).
 

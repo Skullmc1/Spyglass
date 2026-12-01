@@ -113,3 +113,190 @@ export function computeOrbitPath(input: OrbitPathInput): CameraPose[] {
   }
   return poses;
 }
+
+export type CameraEasing = "linear" | "ease_in_out" | "ease_out";
+export type CameraInterpolation = "catmull_rom" | "linear";
+
+export interface CameraKeyframe {
+  x: number;
+  y: number;
+  z: number;
+  lookAt?: Vec3;
+  yaw?: number;
+  pitch?: number;
+  fov?: number;
+}
+
+export interface CameraPathInput {
+  keyframes: CameraKeyframe[];
+  lookAt?: Vec3;
+  frames: number;
+  fov?: number;
+  easing?: CameraEasing;
+  interpolation?: CameraInterpolation;
+  closed?: boolean;
+}
+
+function applyEasing(t: number, easing: CameraEasing): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  if (easing === "ease_in_out") {
+    return 0.5 - 0.5 * Math.cos(Math.PI * clamped);
+  }
+  if (easing === "ease_out") {
+    return 1 - (1 - clamped) * (1 - clamped);
+  }
+  return clamped;
+}
+
+function catmullRom1D(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return (
+    0.5 *
+    (2 * p1 +
+      (-p0 + p2) * t +
+      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+      (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+  );
+}
+
+function sampleScalarSeries(
+  values: number[],
+  segIndex: number,
+  localT: number,
+  interp: CameraInterpolation,
+  closed: boolean,
+): number {
+  const n = values.length;
+  const at = (idx: number) => {
+    if (closed) {
+      return values[((idx % n) + n) % n]!;
+    }
+    return values[Math.max(0, Math.min(n - 1, idx))]!;
+  };
+  const p1 = at(segIndex);
+  const p2 = at(segIndex + 1);
+  if (interp === "linear") {
+    return p1 + (p2 - p1) * localT;
+  }
+  const p0 = at(segIndex - 1);
+  const p3 = at(segIndex + 2);
+  return catmullRom1D(p0, p1, p2, p3, localT);
+}
+
+function unwrapAnglesDeg(angles: number[]): number[] {
+  if (angles.length === 0) return [];
+  const out: number[] = [angles[0]!];
+  for (let i = 1; i < angles.length; i++) {
+    let delta = ((angles[i]! - out[i - 1]! + 180) % 360 + 360) % 360 - 180;
+    if (delta === -180 && angles[i]! > out[i - 1]!) delta = 180;
+    out.push(out[i - 1]! + delta);
+  }
+  return out;
+}
+
+/**
+ * Generates a smooth multi-keyframe camera flythrough using Catmull-Rom spline
+ * (or linear) interpolation with easing, FOV blending, and shortest-angle yaw unwrapping.
+ */
+export function computeCameraPath(input: CameraPathInput): CameraPose[] {
+  if (input.keyframes.length < 2) {
+    throw new Error("computeCameraPath requires at least 2 keyframes");
+  }
+  const count = Math.max(2, input.frames);
+  const defaultFov = input.fov ?? 50;
+  const easing = input.easing ?? "ease_in_out";
+  const interp = input.interpolation ?? "catmull_rom";
+  const closed = Boolean(input.closed);
+
+  const kfs = input.keyframes;
+  const segments = closed ? kfs.length : kfs.length - 1;
+  const xs = kfs.map((k) => k.x);
+  const ys = kfs.map((k) => k.y);
+  const zs = kfs.map((k) => k.z);
+  const fovs = kfs.map((k) => k.fov ?? defaultFov);
+
+  const anyPerKfLookAt = kfs.some((k) => k.lookAt !== undefined);
+  const hasAnyLookAt = anyPerKfLookAt || input.lookAt !== undefined;
+  const hasExplicitAngles = !hasAnyLookAt && kfs.some((k) => k.yaw !== undefined || k.pitch !== undefined);
+
+  const lookXs = anyPerKfLookAt
+    ? kfs.map((k) => k.lookAt?.x ?? input.lookAt?.x ?? kfs[0]!.lookAt?.x ?? 0)
+    : [];
+  const lookYs = anyPerKfLookAt
+    ? kfs.map((k) => k.lookAt?.y ?? input.lookAt?.y ?? kfs[0]!.lookAt?.y ?? 0)
+    : [];
+  const lookZs = anyPerKfLookAt
+    ? kfs.map((k) => k.lookAt?.z ?? input.lookAt?.z ?? kfs[0]!.lookAt?.z ?? 0)
+    : [];
+
+  const yaws = hasExplicitAngles ? unwrapAnglesDeg(kfs.map((k) => k.yaw ?? 0)) : [];
+  const pitches = hasExplicitAngles ? kfs.map((k) => k.pitch ?? 0) : [];
+
+  const denom = closed ? count : count - 1;
+  const positions: Vec3[] = [];
+  const sampledFovs: number[] = [];
+  const sampledTargets: Vec3[] = [];
+  const sampledYaws: number[] = [];
+  const sampledPitches: number[] = [];
+
+  for (let i = 0; i < count; i++) {
+    const rawT = i / denom;
+    const easedT = applyEasing(rawT, easing);
+    const scaled = easedT * segments;
+    const segIdx = Math.min(segments - 1, Math.floor(scaled));
+    const localT = scaled - segIdx;
+
+    const pos: Vec3 = {
+      x: sampleScalarSeries(xs, segIdx, localT, interp, closed),
+      y: sampleScalarSeries(ys, segIdx, localT, interp, closed),
+      z: sampleScalarSeries(zs, segIdx, localT, interp, closed),
+    };
+    const fov = Math.max(15, Math.min(120, sampleScalarSeries(fovs, segIdx, localT, interp, closed)));
+    positions.push(pos);
+    sampledFovs.push(fov);
+
+    if (anyPerKfLookAt) {
+      sampledTargets.push({
+        x: sampleScalarSeries(lookXs, segIdx, localT, interp, closed),
+        y: sampleScalarSeries(lookYs, segIdx, localT, interp, closed),
+        z: sampleScalarSeries(lookZs, segIdx, localT, interp, closed),
+      });
+    } else if (input.lookAt) {
+      sampledTargets.push(input.lookAt);
+    } else if (hasExplicitAngles) {
+      sampledYaws.push(sampleScalarSeries(yaws, segIdx, localT, interp, closed));
+      sampledPitches.push(sampleScalarSeries(pitches, segIdx, localT, interp, closed));
+    }
+  }
+
+  const poses: CameraPose[] = [];
+  for (let i = 0; i < count; i++) {
+    const pos = positions[i]!;
+    const fov = sampledFovs[i]!;
+    if (hasAnyLookAt) {
+      poses.push(lookAtPose(pos, sampledTargets[i]!, fov));
+    } else if (hasExplicitAngles) {
+      poses.push({
+        x: pos.x,
+        y: pos.y,
+        z: pos.z,
+        yaw: sampledYaws[i]!,
+        pitch: sampledPitches[i]!,
+        fov,
+      });
+    } else {
+      // Auto-orient along flight tangent
+      const next = positions[Math.min(count - 1, i + 1)]!;
+      const prev = positions[Math.max(0, i - 1)]!;
+      const target = {
+        x: pos.x + (next.x - prev.x),
+        y: pos.y + (next.y - prev.y),
+        z: pos.z + (next.z - prev.z),
+      };
+      poses.push(lookAtPose(pos, target, fov));
+    }
+  }
+
+  return poses;
+}

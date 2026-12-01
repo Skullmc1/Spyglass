@@ -6,6 +6,7 @@ export * from "./fabric.js";
 export * from "./neoforge.js";
 export * from "./paper.js";
 export * from "./lens-rpc.js";
+export * from "./lens-jar.js";
 export * from "./client-launcher.js";
 export * from "./showcase-mods.js";
 export * from "./doctor.js";

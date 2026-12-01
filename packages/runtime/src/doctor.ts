@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { ProvisionedFabric, provisionFabric } from "./fabric.js";
 import { ensureJavaRuntime, findJavaRuntime, JavaInfo } from "./java.js";
+import { findCachedLensJar, findLocalLensJar } from "./lens-jar.js";
 import { ProvisionedMinecraft, ProvisionProgress, provisionMinecraftClient } from "./mojang.js";
 import { ProvisionedNeoForge, provisionNeoForge } from "./neoforge.js";
 import { ProvisionedPaper, provisionPaperServer } from "./paper.js";
@@ -26,6 +27,8 @@ export interface DoctorReport {
     fabricApi: boolean;
     neoforge: boolean;
     paperServerJar: boolean;
+    fabricLens: string | null;
+    neoforgeLens: string | null;
   };
   ok: boolean;
   issues: string[];
@@ -53,6 +56,11 @@ export async function runDoctor(options?: {
     issues.push(`${label} not found (required for Minecraft ${mcVersion} — run 'spyglass doctor --mc ${mcVersion} --provision' to auto-install Temurin ${javaRange.preferredMajor})`);
   }
 
+  const fabricLensLocal = findLocalLensJar("fabric", mcVersion);
+  const fabricLensCached = findCachedLensJar(paths, "fabric", mcVersion);
+  const neoforgeLensLocal = findLocalLensJar("neoforge", mcVersion);
+  const neoforgeLensCached = findCachedLensJar(paths, "neoforge", mcVersion);
+
   return {
     platform: process.platform,
     arch: process.arch,
@@ -65,6 +73,8 @@ export async function runDoctor(options?: {
       fabricApi: fs.existsSync(fabricMeta),
       neoforge: fs.existsSync(neoforgeMeta),
       paperServerJar: fs.existsSync(paperMeta),
+      fabricLens: fabricLensLocal ? "local" : fabricLensCached ? `release:${fabricLensCached.releaseTag ?? "cached"}` : null,
+      neoforgeLens: neoforgeLensLocal ? "local" : neoforgeLensCached ? `release:${neoforgeLensCached.releaseTag ?? "cached"}` : null,
     },
     ok: issues.length === 0,
     issues,

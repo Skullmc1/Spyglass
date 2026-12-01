@@ -7,10 +7,29 @@ settings:
 importers:
 
   .:
+    dependencies:
+      '@modelcontextprotocol/sdk':
+        specifier: ^1.12.1
+        version: 1.32.2(zod@3.25.76)
+      sharp:
+        specifier: ^0.34.2
+        version: 0.34.5
+      ws:
+        specifier: ^8.18.2
+        version: 8.23.1
+      yaml:
+        specifier: ^2.7.1
+        version: 2.9.1
+      zod:
+        specifier: ^3.25.30
+        version: 3.25.76
     devDependencies:
       '@types/node':
         specifier: ^22.15.0
         version: 22.20.7
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
       tsx:
         specifier: ^4.19.4
         version: 4.23.15

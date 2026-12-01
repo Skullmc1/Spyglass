@@ -1,0 +1,79 @@
+name: Release Spyglass & Lens JARs
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.0)"
+        required: true
+        default: "v0.2.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - name: Install dependencies, build, bundle & test TypeScript
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          pnpm test
+
+      - name: Setup Java 25 (Temurin) for MC 26.3 Lens mods
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Build Fabric & NeoForge 26.3 Lens mods
+        run: |
+          chmod +x mods/lens/gradlew mods/lens-neoforge/gradlew
+          ./mods/lens/gradlew -p mods/lens build --no-daemon
+          ./mods/lens-neoforge/gradlew -p mods/lens-neoforge build --no-daemon
+
+      - name: Setup Java 21 (Temurin) for MC 1.21.4 Lens mods
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Build Fabric & NeoForge 1.21.4 Lens mods
+        run: |
+          chmod +x mods/lens-1.21.4/gradlew mods/lens-neoforge-1.21.4/gradlew
+          ./mods/lens-1.21.4/gradlew -p mods/lens-1.21.4 build --no-daemon
+          ./mods/lens-neoforge-1.21.4/gradlew -p mods/lens-neoforge-1.21.4 build --no-daemon
+
+      - name: Stage canonical Lens JARs and SHA-256 manifest
+        env:
+          SPYGLASS_RELEASE_VERSION: ${{ inputs.tag || github.ref_name }}
+        run: node scripts/stage-lens-release.mjs dist/release-assets
+
+      - name: Publish GitHub Release with prebuilt Lens JARs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/release-assets/* --clobber
+          else
+            gh release create "$TAG" dist/release-assets/* \
+              --title "Spyglass $TAG" \
+              --generate-notes
+          fi

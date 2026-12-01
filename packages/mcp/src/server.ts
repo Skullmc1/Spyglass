@@ -3,14 +3,14 @@ import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { diffImages } from "@spyglass/imaging";
+import { diffImages, renderComparisonCard } from "@spyglass/imaging";
 import { RunActionSchema, SpyglassSessionManager } from "./session.js";
 import { runShotfile } from "./shotfile.js";
 
 export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
   const server = new McpServer({
     name: "spyglass",
-    version: "0.1.0",
+    version: "0.2.0",
   });
 
   server.tool(
@@ -366,6 +366,64 @@ export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) 
           ),
         });
         return { content };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }],
+        };
+      }
+    },
+  );
+
+  server.tool(
+    "spyglass_compare",
+    "Render a publication-ready split-screen or side-by-side comparison showcase card from any two PNG files (e.g. Vanilla vs Shaders, Before vs After, Default vs VIP Rank).",
+    {
+      leftPath: z.string().min(1).describe("Path to the left / 'Before' PNG"),
+      rightPath: z.string().min(1).describe("Path to the right / 'After' PNG"),
+      outputPath: z.string().min(1).describe("Destination path for the rendered comparison PNG"),
+      mode: z.enum(["split", "side_by_side"]).optional().describe("Layout mode ('split' default or 'side_by_side')"),
+      splitRatio: z.number().min(0.1).max(0.9).optional().describe("Divider position for split mode (default 0.5)"),
+      leftLabel: z.string().optional().describe("Pill badge label for left image (default 'Before')"),
+      rightLabel: z.string().optional().describe("Pill badge label for right image (default 'After')"),
+      title: z.string().optional(),
+      subtitle: z.string().optional(),
+      backdrop: z.enum(["dark_studio", "gradient_slate", "transparent"]).optional(),
+      maxWidth: z.number().int().min(320).max(3840).optional(),
+    },
+    async (args) => {
+      try {
+        const [leftBuf, rightBuf] = await Promise.all([
+          fsp.readFile(path.resolve(args.leftPath)),
+          fsp.readFile(path.resolve(args.rightPath)),
+        ]);
+        const card = await renderComparisonCard(leftBuf, rightBuf, {
+          mode: args.mode,
+          splitRatio: args.splitRatio,
+          leftLabel: args.leftLabel,
+          rightLabel: args.rightLabel,
+          title: args.title,
+          subtitle: args.subtitle,
+          backdrop: args.backdrop,
+          maxWidth: args.maxWidth,
+        });
+        const out = path.resolve(args.outputPath);
+        await fsp.mkdir(path.dirname(out), { recursive: true });
+        await fsp.writeFile(out, card.buffer);
+
+        return {
+          content: [
+            { type: "image", data: card.buffer.toString("base64"), mimeType: "image/png" },
+            {
+              type: "text",
+              text: JSON.stringify(
+                { outputPath: out, width: card.width, height: card.height, mode: card.mode },
+                null,
+                2,
+              ),
+            },
+          ],
+        };
       } catch (err) {
         return {
           isError: true,

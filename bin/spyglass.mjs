@@ -1,0 +1,5192 @@
+#!/usr/bin/env node
+
+// packages/cli/src/index.ts
+import fs8 from "node:fs";
+import fsp15 from "node:fs/promises";
+import path17 from "node:path";
+
+// packages/imaging/dist/crop.js
+import sharp from "sharp";
+function clampBox(box, imageWidth, imageHeight, padding = 0) {
+  const left = Math.max(0, Math.floor(box.x - padding));
+  const top = Math.max(0, Math.floor(box.y - padding));
+  const right = Math.min(imageWidth, Math.ceil(box.x + box.width + padding));
+  const bottom = Math.min(imageHeight, Math.ceil(box.y + box.height + padding));
+  return {
+    x: left,
+    y: top,
+    width: Math.max(1, right - left),
+    height: Math.max(1, bottom - top)
+  };
+}
+async function cropRegion(pngBuffer, box, options) {
+  const meta = await sharp(pngBuffer).metadata();
+  const imgW = meta.width ?? 0;
+  const imgH = meta.height ?? 0;
+  if (imgW <= 0 || imgH <= 0) {
+    throw new Error("Invalid input image dimensions");
+  }
+  const clamped = clampBox(box, imgW, imgH, options?.padding ?? 0);
+  const out = await sharp(pngBuffer).extract({
+    left: clamped.x,
+    top: clamped.y,
+    width: clamped.width,
+    height: clamped.height
+  }).png().toBuffer();
+  return {
+    buffer: out,
+    width: clamped.width,
+    height: clamped.height,
+    box: clamped
+  };
+}
+
+// packages/imaging/dist/contact-sheet.js
+import sharp2 from "sharp";
+function escapeXml(str) {
+  return str.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;");
+}
+function makeLabelSvg(width, height, label) {
+  const safe = escapeXml(label.length > 64 ? `${label.slice(0, 61)}...` : label);
+  const svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
+    <rect x="0" y="0" width="${width}" height="${height}" fill="#1e293b" />
+    <text x="10" y="${Math.round(height * 0.68)}" font-family="Consolas, 'Segoe UI', monospace" font-size="14" font-weight="600" fill="#e2e8f0">${safe}</text>
+  </svg>`;
+  return Buffer.from(svg, "utf8");
+}
+async function composeContactSheet(tiles, options) {
+  if (tiles.length === 0) {
+    throw new Error("composeContactSheet requires at least one tile");
+  }
+  const columns = Math.max(1, Math.min(options?.columns ?? 2, tiles.length));
+  const maxTileWidth = options?.maxTileWidth ?? 640;
+  const gap = options?.gap ?? 16;
+  const padding = options?.padding ?? 16;
+  const labelHeight = options?.labelHeight ?? 28;
+  const background = options?.background ?? { r: 15, g: 23, b: 42, alpha: 1 };
+  const prepared = [];
+  for (const t of tiles) {
+    const meta = await sharp2(t.image).metadata();
+    const rawW = meta.width ?? 1;
+    const rawH = meta.height ?? 1;
+    if (rawW > maxTileWidth) {
+      const resized = await sharp2(t.image).resize({ width: maxTileWidth, kernel: sharp2.kernel.nearest }).png().toBuffer({ resolveWithObject: true });
+      prepared.push({
+        label: t.label,
+        buf: resized.data,
+        w: resized.info.width,
+        h: resized.info.height
+      });
+    } else {
+      prepared.push({ label: t.label, buf: t.image, w: rawW, h: rawH });
+    }
+  }
+  const rows = Math.ceil(prepared.length / columns);
+  const colWidths = new Array(columns).fill(0);
+  const rowHeights = new Array(rows).fill(0);
+  for (let i = 0; i < prepared.length; i++) {
+    const r = Math.floor(i / columns);
+    const c = i % columns;
+    const item = prepared[i];
+    colWidths[c] = Math.max(colWidths[c], item.w);
+    rowHeights[r] = Math.max(rowHeights[r], item.h + labelHeight);
+  }
+  const totalWidth = padding * 2 + colWidths.reduce((a, b) => a + b, 0) + gap * (columns - 1);
+  const totalHeight = padding * 2 + rowHeights.reduce((a, b) => a + b, 0) + gap * (rows - 1);
+  const composites = [];
+  for (let i = 0; i < prepared.length; i++) {
+    const r = Math.floor(i / columns);
+    const c = i % columns;
+    const item = prepared[i];
+    const cellW = colWidths[c];
+    const left = padding + colWidths.slice(0, c).reduce((a, b) => a + b, 0) + gap * c;
+    const top = padding + rowHeights.slice(0, r).reduce((a, b) => a + b, 0) + gap * r;
+    composites.push({
+      input: makeLabelSvg(cellW, labelHeight, item.label),
+      left,
+      top
+    });
+    composites.push({
+      input: item.buf,
+      left,
+      top: top + labelHeight
+    });
+  }
+  const buffer = await sharp2({
+    create: {
+      width: totalWidth,
+      height: totalHeight,
+      channels: 4,
+      background
+    }
+  }).composite(composites).png().toBuffer();
+  return {
+    buffer,
+    width: totalWidth,
+    height: totalHeight,
+    tileCount: tiles.length
+  };
+}
+
+// packages/imaging/dist/lint.js
+import sharp3 from "sharp";
+var MINIMESSAGE_TAG_RE = /<\/?(?:gradient(?::[^>]+)?|color(?::[^>]+)?|#[0-9a-fA-F]{6}|red|dark_red|gold|yellow|green|dark_green|aqua|dark_aqua|blue|dark_blue|light_purple|dark_purple|white|gray|dark_gray|black|bold|b|italic|i|em|underlined|u|strikethrough|st|obfuscated|obf|reset|rainbow|transition(?::[^>]+)?|hover(?::[^>]+)?|click(?::[^>]+)?|font(?::[^>]+)?|key(?::[^>]+)?|lang(?::[^>]+)?)>/i;
+var PLACEHOLDER_API_RE = /%[a-z][a-z0-9_]{1,32}_[a-z0-9_.-]{1,48}%/i;
+var RAW_LEGACY_RE = /(?:^|[\s([{"'])(?:&[0-9a-fk-orx]|§[0-9a-fk-orx])/i;
+var UNTRANSLATED_KEY_RE = /\b(?:item|block|entity|gui|menu|message|enchantment|biome)\.[a-z0-9_]+\.[a-z0-9_.-]+\b/;
+function scanText(surface, text, out) {
+  if (!text || text.trim().length === 0)
+    return;
+  const mm = text.match(MINIMESSAGE_TAG_RE);
+  if (mm) {
+    out.push({
+      code: "LEAKED_MINIMESSAGE",
+      severity: "error",
+      surface,
+      message: `Unparsed MiniMessage tag "${mm[0]}" rendered literally`,
+      sample: text
+    });
+  }
+  const papi = text.match(PLACEHOLDER_API_RE);
+  if (papi) {
+    out.push({
+      code: "UNPARSED_PLACEHOLDER",
+      severity: "error",
+      surface,
+      message: `Unparsed placeholder token "${papi[0]}" rendered literally`,
+      sample: text
+    });
+  }
+  const legacy = text.match(RAW_LEGACY_RE);
+  if (legacy) {
+    out.push({
+      code: "RAW_LEGACY_COLOR",
+      severity: "warning",
+      surface,
+      message: `Raw legacy color code "${legacy[0].trim()}" rendered literally`,
+      sample: text
+    });
+  }
+  const key = text.match(UNTRANSLATED_KEY_RE);
+  if (key) {
+    out.push({
+      code: "UNTRANSLATED_KEY",
+      severity: "warning",
+      surface,
+      message: `Possible untranslated localization key "${key[0]}"`,
+      sample: text
+    });
+  }
+}
+function lintClientState(state, serverErrors = [], options) {
+  const findings = [];
+  if (state.screen) {
+    scanText("screen.title", state.screen.title, findings);
+    for (const slot of state.screen.slots) {
+      scanText(`screen.slot[${slot.slot}].name`, slot.displayName, findings);
+      slot.lore.forEach((line, idx) => scanText(`screen.slot[${slot.slot}].lore[${idx}]`, line, findings));
+    }
+  }
+  if (state.scoreboard) {
+    scanText("scoreboard.title", state.scoreboard.title, findings);
+    state.scoreboard.lines.forEach((line, idx) => scanText(`scoreboard.line[${idx}]`, line, findings));
+  }
+  state.bossbars.forEach((b, idx) => scanText(`bossbar[${idx}]`, b.name, findings));
+  if (state.title) {
+    scanText("title.main", state.title.title, findings);
+    scanText("title.subtitle", state.title.subtitle, findings);
+  }
+  scanText("actionbar", state.actionbar, findings);
+  const chatSlice = state.recentChat.slice(options?.chatStartIndex ?? 0);
+  chatSlice.forEach((line, idx) => scanText(`chat[${idx}]`, line, findings));
+  state.nearbyDisplays.forEach((d, idx) => {
+    scanText(`display[${idx}](${d.type})`, d.text, findings);
+  });
+  for (const err of serverErrors) {
+    findings.push({
+      code: "SERVER_ERROR",
+      severity: "error",
+      surface: "paper.log",
+      message: err,
+      sample: err
+    });
+  }
+  return findings;
+}
+async function detectMissingTexture(pngBuffer) {
+  const { data, info } = await sharp3(pngBuffer).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const w = info.width;
+  const h = info.height;
+  const isMagenta = (idx) => {
+    const r = data[idx];
+    const g = data[idx + 1];
+    const b = data[idx + 2];
+    return r >= 230 && g <= 25 && b >= 230;
+  };
+  const isBlack = (idx) => {
+    const r = data[idx];
+    const g = data[idx + 1];
+    const b = data[idx + 2];
+    return r <= 20 && g <= 20 && b <= 20;
+  };
+  let magentaPixels = 0;
+  let transitions = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      if (!isMagenta(idx))
+        continue;
+      magentaPixels++;
+      if (x + 1 < w && isBlack(idx + 4))
+        transitions++;
+      if (y + 1 < h && isBlack(idx + w * 4))
+        transitions++;
+      if (x > 0 && isBlack(idx - 4))
+        transitions++;
+      if (y > 0 && isBlack(idx - w * 4))
+        transitions++;
+    }
+  }
+  const detected = magentaPixels >= 32 && transitions >= 12;
+  return {
+    detected,
+    magentaBlackTransitions: transitions,
+    magentaPixels
+  };
+}
+
+// packages/imaging/dist/overlay.js
+import sharp4 from "sharp";
+async function renderSlotOverlay(pngBuffer, screen, options) {
+  const meta = await sharp4(pngBuffer).metadata();
+  const imgW = meta.width ?? 0;
+  const imgH = meta.height ?? 0;
+  if (imgW <= 0 || imgH <= 0) {
+    throw new Error("Invalid image for slot overlay");
+  }
+  const ox = options.cropOrigin?.x ?? 0;
+  const oy = options.cropOrigin?.y ?? 0;
+  const scale = Math.max(1, options.guiScale);
+  const slotPx = 16 * scale;
+  const parts = [];
+  if (screen.bounds) {
+    const gx = screen.bounds.x - ox;
+    const gy = screen.bounds.y - oy;
+    const gw = screen.bounds.width;
+    const gh = screen.bounds.height;
+    parts.push(`<rect x="${gx}" y="${gy}" width="${gw}" height="${gh}" fill="none" stroke="#f59e0b" stroke-width="2" stroke-dasharray="6,4" />`);
+    const label = `${screen.title} (${gw}x${gh}px, scale=${scale})`;
+    const badgeW = Math.min(imgW, label.length * 7 + 14);
+    const bannerY = gy >= 22 ? gy - 20 : Math.max(2, Math.min(imgH - 20, gy + gh - 20));
+    const bannerX = gy >= 22 ? Math.max(0, gx) : Math.max(0, Math.min(imgW - badgeW, gx + gw - badgeW - 2));
+    parts.push(`<rect x="${bannerX}" y="${bannerY}" width="${badgeW}" height="18" rx="3" fill="rgba(15,23,42,0.88)" />`, `<text x="${bannerX + 6}" y="${bannerY + 13}" font-family="Consolas, monospace" font-size="11" font-weight="700" fill="#fbbf24">${escapeXml2(label)}</text>`);
+  }
+  const fontSize = Math.max(10, Math.min(14, Math.round(slotPx * 0.3)));
+  for (const s of screen.slots) {
+    if (s.x === void 0 || s.y === void 0)
+      continue;
+    const sx = s.x * scale - ox;
+    const sy = s.y * scale - oy;
+    const isFiller = s.itemId.includes("glass_pane") && (!s.displayName || s.displayName.trim() === "");
+    const stroke = isFiller ? "rgba(148,163,184,0.45)" : "#38bdf8";
+    const badgeFill = isFiller ? "rgba(15,23,42,0.65)" : "rgba(2,132,199,0.9)";
+    const textFill = isFiller ? "#cbd5e1" : "#ffffff";
+    parts.push(`<rect x="${sx}" y="${sy}" width="${slotPx}" height="${slotPx}" fill="none" stroke="${stroke}" stroke-width="${isFiller ? 1 : 2}" />`, `<rect x="${sx + 1}" y="${sy + 1}" width="${Math.max(18, String(s.slot).length * 8 + 6)}" height="${fontSize + 4}" rx="2" fill="${badgeFill}" />`, `<text x="${sx + 4}" y="${sy + fontSize + 1}" font-family="Consolas, monospace" font-size="${fontSize}" font-weight="700" fill="${textFill}">${s.slot}</text>`);
+  }
+  const svg = `<svg width="${imgW}" height="${imgH}" xmlns="http://www.w3.org/2000/svg">${parts.join("")}</svg>`;
+  return sharp4(pngBuffer).composite([{ input: Buffer.from(svg, "utf8"), left: 0, top: 0 }]).png().toBuffer();
+}
+function normalizeCropOrigin(box) {
+  return box ? { x: box.x, y: box.y } : { x: 0, y: 0 };
+}
+function escapeXml2(str) {
+  return str.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;");
+}
+
+// packages/imaging/dist/diff.js
+import sharp5 from "sharp";
+async function diffImages(baselinePng, actualPng, options) {
+  const pixelThreshold = options?.pixelThreshold ?? 12;
+  const maxDiffPercent = options?.maxDiffPercent ?? 0.5;
+  const generateHeatmap = options?.generateHeatmap !== false;
+  const baseRaw = await sharp5(baselinePng).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const actMeta = await sharp5(actualPng).metadata();
+  const w = baseRaw.info.width;
+  const h = baseRaw.info.height;
+  const sameDimensions = actMeta.width === w && actMeta.height === h;
+  const actRaw = sameDimensions ? await sharp5(actualPng).ensureAlpha().raw().toBuffer({ resolveWithObject: true }) : await sharp5(actualPng).resize(w, h, { fit: "contain", background: { r: 255, g: 0, b: 128, alpha: 1 } }).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const totalPixels = w * h;
+  const heatRaw = Buffer.alloc(totalPixels * 4);
+  let diffPixels = 0;
+  let totalError = 0;
+  for (let i = 0; i < totalPixels; i++) {
+    const off = i * 4;
+    const dr = Math.abs(baseRaw.data[off] - actRaw.data[off]);
+    const dg = Math.abs(baseRaw.data[off + 1] - actRaw.data[off + 1]);
+    const db = Math.abs(baseRaw.data[off + 2] - actRaw.data[off + 2]);
+    const da = Math.abs(baseRaw.data[off + 3] - actRaw.data[off + 3]);
+    const maxDelta = Math.max(dr, dg, db, da);
+    totalError += (dr + dg + db) / (3 * 255);
+    if (maxDelta > pixelThreshold) {
+      diffPixels++;
+      heatRaw[off] = 244;
+      heatRaw[off + 1] = 63;
+      heatRaw[off + 2] = 94;
+      heatRaw[off + 3] = 255;
+    } else {
+      const lum = Math.round((actRaw.data[off] * 0.299 + actRaw.data[off + 1] * 0.587 + actRaw.data[off + 2] * 0.114) * 0.32);
+      heatRaw[off] = lum;
+      heatRaw[off + 1] = lum;
+      heatRaw[off + 2] = lum;
+      heatRaw[off + 3] = 255;
+    }
+  }
+  const diffPercent = totalPixels > 0 ? diffPixels / totalPixels * 100 : 0;
+  const similarity = totalPixels > 0 ? Math.max(0, 1 - totalError / totalPixels) : 1;
+  const passed = sameDimensions && diffPercent <= maxDiffPercent;
+  let heatmapBuffer;
+  if (generateHeatmap) {
+    const heatPng = await sharp5(heatRaw, { raw: { width: w, height: h, channels: 4 } }).png().toBuffer();
+    const composite = await composeContactSheet([
+      { label: "Baseline", image: baselinePng },
+      { label: "Actual", image: actualPng },
+      { label: `Diff (${diffPercent.toFixed(2)}% changed)`, image: heatPng }
+    ], { columns: 3, maxTileWidth: 640 });
+    heatmapBuffer = composite.buffer;
+  }
+  return {
+    passed,
+    sameDimensions,
+    width: w,
+    height: h,
+    totalPixels,
+    diffPixels,
+    diffPercent,
+    similarity,
+    heatmapBuffer
+  };
+}
+
+// packages/imaging/dist/framing.js
+function lookAtPose(from, to, fov = 50) {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const dz = to.z - from.z;
+  const horiz = Math.hypot(dx, dz);
+  const yaw = Math.atan2(-dx, dz) * 180 / Math.PI;
+  const pitch = -Math.atan2(dy, Math.max(horiz, 1e-6)) * 180 / Math.PI;
+  return { x: from.x, y: from.y, z: from.z, yaw, pitch, fov };
+}
+var ANGLE_PRESETS = {
+  front_iso: { azimuthDeg: 35, elevationDeg: 24 },
+  back_iso: { azimuthDeg: 215, elevationDeg: 24 },
+  three_quarter: { azimuthDeg: 28, elevationDeg: 14 },
+  eye_level: { azimuthDeg: 0, elevationDeg: 3 },
+  top: { azimuthDeg: 0, elevationDeg: 78 }
+};
+function computeFramedPose(input) {
+  const fov = input.fov ?? 50;
+  const padding = input.padding ?? 0.35;
+  const angle = input.angle ?? "three_quarter";
+  const preset = ANGLE_PRESETS[angle];
+  const cx = (input.min.x + input.max.x) / 2;
+  const cy = (input.min.y + input.max.y) / 2;
+  const cz = (input.min.z + input.max.z) / 2;
+  const sx = Math.max(0.5, Math.abs(input.max.x - input.min.x));
+  const sy = Math.max(0.5, Math.abs(input.max.y - input.min.y));
+  const sz = Math.max(0.5, Math.abs(input.max.z - input.min.z));
+  const radius = Math.hypot(sx, sy, sz) * 0.5;
+  const halfFovRad = fov * Math.PI / 180 * 0.5;
+  const dist = Math.max(2.2, radius * (1 + padding) / Math.tan(halfFovRad));
+  const az = preset.azimuthDeg * Math.PI / 180;
+  const el = preset.elevationDeg * Math.PI / 180;
+  const horiz = dist * Math.cos(el);
+  const camPos = {
+    x: cx + Math.sin(az) * horiz,
+    y: cy + Math.sin(el) * dist,
+    z: cz - Math.cos(az) * horiz
+  };
+  return lookAtPose(camPos, { x: cx, y: cy, z: cz }, fov);
+}
+function computeOrbitPath(input) {
+  const count = Math.max(2, input.frames);
+  const start = input.startAngleDeg ?? 0;
+  const sweep = input.sweepDeg ?? 360;
+  const heightOffset = input.heightOffset ?? 0.8;
+  const fov = input.fov ?? 50;
+  const fullCircle = Math.abs(sweep) >= 359.5;
+  const denom = fullCircle ? count : count - 1;
+  const poses = [];
+  for (let i = 0; i < count; i++) {
+    const deg = start + sweep * i / denom;
+    const rad = deg * Math.PI / 180;
+    const from = {
+      x: input.center.x + Math.sin(rad) * input.radius,
+      y: input.center.y + heightOffset,
+      z: input.center.z - Math.cos(rad) * input.radius
+    };
+    poses.push(lookAtPose(from, input.center, fov));
+  }
+  return poses;
+}
+function applyEasing(t, easing) {
+  const clamped = Math.max(0, Math.min(1, t));
+  if (easing === "ease_in_out") {
+    return 0.5 - 0.5 * Math.cos(Math.PI * clamped);
+  }
+  if (easing === "ease_out") {
+    return 1 - (1 - clamped) * (1 - clamped);
+  }
+  return clamped;
+}
+function catmullRom1D(p0, p1, p2, p3, t) {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return 0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (-p0 + 3 * p1 - 3 * p2 + p3) * t3);
+}
+function sampleScalarSeries(values, segIndex, localT, interp, closed) {
+  const n = values.length;
+  const at = (idx) => {
+    if (closed) {
+      return values[(idx % n + n) % n];
+    }
+    return values[Math.max(0, Math.min(n - 1, idx))];
+  };
+  const p1 = at(segIndex);
+  const p2 = at(segIndex + 1);
+  if (interp === "linear") {
+    return p1 + (p2 - p1) * localT;
+  }
+  const p0 = at(segIndex - 1);
+  const p3 = at(segIndex + 2);
+  return catmullRom1D(p0, p1, p2, p3, localT);
+}
+function unwrapAnglesDeg(angles) {
+  if (angles.length === 0)
+    return [];
+  const out = [angles[0]];
+  for (let i = 1; i < angles.length; i++) {
+    let delta = ((angles[i] - out[i - 1] + 180) % 360 + 360) % 360 - 180;
+    if (delta === -180 && angles[i] > out[i - 1])
+      delta = 180;
+    out.push(out[i - 1] + delta);
+  }
+  return out;
+}
+function computeCameraPath(input) {
+  if (input.keyframes.length < 2) {
+    throw new Error("computeCameraPath requires at least 2 keyframes");
+  }
+  const count = Math.max(2, input.frames);
+  const defaultFov = input.fov ?? 50;
+  const easing = input.easing ?? "ease_in_out";
+  const interp = input.interpolation ?? "catmull_rom";
+  const closed = Boolean(input.closed);
+  const kfs = input.keyframes;
+  const segments = closed ? kfs.length : kfs.length - 1;
+  const xs = kfs.map((k) => k.x);
+  const ys = kfs.map((k) => k.y);
+  const zs = kfs.map((k) => k.z);
+  const fovs = kfs.map((k) => k.fov ?? defaultFov);
+  const anyPerKfLookAt = kfs.some((k) => k.lookAt !== void 0);
+  const hasAnyLookAt = anyPerKfLookAt || input.lookAt !== void 0;
+  const hasExplicitAngles = !hasAnyLookAt && kfs.some((k) => k.yaw !== void 0 || k.pitch !== void 0);
+  const lookXs = anyPerKfLookAt ? kfs.map((k) => k.lookAt?.x ?? input.lookAt?.x ?? kfs[0].lookAt?.x ?? 0) : [];
+  const lookYs = anyPerKfLookAt ? kfs.map((k) => k.lookAt?.y ?? input.lookAt?.y ?? kfs[0].lookAt?.y ?? 0) : [];
+  const lookZs = anyPerKfLookAt ? kfs.map((k) => k.lookAt?.z ?? input.lookAt?.z ?? kfs[0].lookAt?.z ?? 0) : [];
+  const yaws = hasExplicitAngles ? unwrapAnglesDeg(kfs.map((k) => k.yaw ?? 0)) : [];
+  const pitches = hasExplicitAngles ? kfs.map((k) => k.pitch ?? 0) : [];
+  const denom = closed ? count : count - 1;
+  const positions = [];
+  const sampledFovs = [];
+  const sampledTargets = [];
+  const sampledYaws = [];
+  const sampledPitches = [];
+  for (let i = 0; i < count; i++) {
+    const rawT = i / denom;
+    const easedT = applyEasing(rawT, easing);
+    const scaled = easedT * segments;
+    const segIdx = Math.min(segments - 1, Math.floor(scaled));
+    const localT = scaled - segIdx;
+    const pos = {
+      x: sampleScalarSeries(xs, segIdx, localT, interp, closed),
+      y: sampleScalarSeries(ys, segIdx, localT, interp, closed),
+      z: sampleScalarSeries(zs, segIdx, localT, interp, closed)
+    };
+    const fov = Math.max(15, Math.min(120, sampleScalarSeries(fovs, segIdx, localT, interp, closed)));
+    positions.push(pos);
+    sampledFovs.push(fov);
+    if (anyPerKfLookAt) {
+      sampledTargets.push({
+        x: sampleScalarSeries(lookXs, segIdx, localT, interp, closed),
+        y: sampleScalarSeries(lookYs, segIdx, localT, interp, closed),
+        z: sampleScalarSeries(lookZs, segIdx, localT, interp, closed)
+      });
+    } else if (input.lookAt) {
+      sampledTargets.push(input.lookAt);
+    } else if (hasExplicitAngles) {
+      sampledYaws.push(sampleScalarSeries(yaws, segIdx, localT, interp, closed));
+      sampledPitches.push(sampleScalarSeries(pitches, segIdx, localT, interp, closed));
+    }
+  }
+  const poses = [];
+  for (let i = 0; i < count; i++) {
+    const pos = positions[i];
+    const fov = sampledFovs[i];
+    if (hasAnyLookAt) {
+      poses.push(lookAtPose(pos, sampledTargets[i], fov));
+    } else if (hasExplicitAngles) {
+      poses.push({
+        x: pos.x,
+        y: pos.y,
+        z: pos.z,
+        yaw: sampledYaws[i],
+        pitch: sampledPitches[i],
+        fov
+      });
+    } else {
+      const next = positions[Math.min(count - 1, i + 1)];
+      const prev = positions[Math.max(0, i - 1)];
+      const target = {
+        x: pos.x + (next.x - prev.x),
+        y: pos.y + (next.y - prev.y),
+        z: pos.z + (next.z - prev.z)
+      };
+      poses.push(lookAtPose(pos, target, fov));
+    }
+  }
+  return poses;
+}
+
+// packages/imaging/dist/showcase.js
+import { execFile } from "node:child_process";
+import fsp from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import sharp6 from "sharp";
+var execFileAsync = promisify(execFile);
+function escapeXml3(str) {
+  return str.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;");
+}
+async function renderShowcaseCard(foregroundPng, options) {
+  const backdrop = options?.backdrop ?? (options?.worldBackdropPng ? "blurred_world" : "gradient_slate");
+  const padding = options?.padding ?? 48;
+  const hasHeader = Boolean(options?.title || options?.subtitle);
+  const headerH = hasHeader ? options?.subtitle ? 74 : 48 : 0;
+  const fgMeta = await sharp6(foregroundPng).metadata();
+  const fgW = fgMeta.width ?? 1;
+  const fgH = fgMeta.height ?? 1;
+  const cardW = fgW + padding * 2;
+  const cardH = fgH + padding * 2 + headerH;
+  let base;
+  if (backdrop === "transparent") {
+    base = sharp6({
+      create: { width: cardW, height: cardH, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } }
+    });
+  } else if (backdrop === "blurred_world" && options?.worldBackdropPng) {
+    const blurred = await sharp6(options.worldBackdropPng).resize(cardW, cardH, { fit: "cover" }).blur(14).modulate({ brightness: 0.72, saturation: 1.08 }).png().toBuffer();
+    base = sharp6(blurred);
+  } else if (backdrop === "dark_studio") {
+    base = sharp6({
+      create: { width: cardW, height: cardH, channels: 4, background: { r: 15, g: 23, b: 42, alpha: 1 } }
+    });
+  } else {
+    const gradSvg = `<svg width="${cardW}" height="${cardH}" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#0f172a"/>
+          <stop offset="50%" stop-color="#1e293b"/>
+          <stop offset="100%" stop-color="#1e1b4b"/>
+        </linearGradient>
+      </defs>
+      <rect width="${cardW}" height="${cardH}" fill="url(#bg)"/>
+    </svg>`;
+    base = sharp6(Buffer.from(gradSvg, "utf8"));
+  }
+  const fgLeft = padding;
+  const fgTop = padding + headerH;
+  const shadowPad = 14;
+  const headerSvgParts = [];
+  if (options?.title) {
+    headerSvgParts.push(`<text x="${cardW / 2}" y="${padding + 22}" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="24" font-weight="700" fill="#f8fafc">${escapeXml3(options.title)}</text>`);
+  }
+  if (options?.subtitle) {
+    headerSvgParts.push(`<text x="${cardW / 2}" y="${padding + 48}" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="14" font-weight="500" fill="#cbd5e1">${escapeXml3(options.subtitle)}</text>`);
+  }
+  const chromeSvg = `<svg width="${cardW}" height="${cardH}" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <filter id="shadow" x="-15%" y="-15%" width="130%" height="130%">
+        <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.55"/>
+      </filter>
+    </defs>
+    <rect x="${fgLeft - 2}" y="${fgTop - 2}" width="${fgW + 4}" height="${fgH + 4}" rx="8" fill="#020617" filter="url(#shadow)" stroke="rgba(255,255,255,0.16)" stroke-width="1.5"/>
+    ${headerSvgParts.join("\n")}
+  </svg>`;
+  const buffer = await base.composite([
+    { input: Buffer.from(chromeSvg, "utf8"), left: 0, top: 0 },
+    { input: foregroundPng, left: fgLeft, top: fgTop }
+  ]).png().toBuffer();
+  void shadowPad;
+  return { buffer, width: cardW, height: cardH };
+}
+function buildBackdropBuffer(width, height, backdrop) {
+  if (backdrop === "transparent") {
+    return sharp6({
+      create: { width, height, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } }
+    });
+  }
+  if (backdrop === "dark_studio") {
+    return sharp6({
+      create: { width, height, channels: 4, background: { r: 15, g: 23, b: 42, alpha: 1 } }
+    });
+  }
+  const gradSvg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#0f172a"/>
+        <stop offset="50%" stop-color="#1e293b"/>
+        <stop offset="100%" stop-color="#1e1b4b"/>
+      </linearGradient>
+    </defs>
+    <rect width="${width}" height="${height}" fill="url(#bg)"/>
+  </svg>`;
+  return sharp6(Buffer.from(gradSvg, "utf8"));
+}
+function badgeSvg(label, x, y, align, accentColor) {
+  const approxW = Math.max(76, Math.round(label.length * 8.4 + 28));
+  const h = 28;
+  const rx = align === "right" ? x - approxW : x;
+  return `
+    <g>
+      <rect x="${rx}" y="${y}" width="${approxW}" height="${h}" rx="14" fill="rgba(2,6,23,0.82)" stroke="${accentColor}" stroke-width="1.4"/>
+      <circle cx="${rx + 12}" cy="${y + h / 2}" r="4" fill="${accentColor}"/>
+      <text x="${rx + 22}" y="${y + 19}" font-family="'Segoe UI', system-ui, sans-serif" font-size="13" font-weight="700" fill="#f8fafc">${escapeXml3(label)}</text>
+    </g>`;
+}
+async function renderComparisonCard(leftPng, rightPng, options) {
+  const mode = options?.mode ?? "split";
+  const backdrop = options?.backdrop ?? "gradient_slate";
+  const padding = options?.padding ?? 36;
+  const leftLabel = options?.leftLabel ?? "Before";
+  const rightLabel = options?.rightLabel ?? "After";
+  const hasHeader = Boolean(options?.title || options?.subtitle);
+  const headerH = hasHeader ? options?.subtitle ? 68 : 44 : 0;
+  const [lMeta, rMeta] = await Promise.all([sharp6(leftPng).metadata(), sharp6(rightPng).metadata()]);
+  let frameW = Math.max(lMeta.width ?? 1, rMeta.width ?? 1);
+  let frameH = Math.max(lMeta.height ?? 1, rMeta.height ?? 1);
+  if (options?.maxWidth) {
+    const targetSingleW = mode === "side_by_side" ? Math.max(160, Math.floor((options.maxWidth - padding * 2 - 20) / 2)) : Math.max(160, options.maxWidth - padding * 2);
+    if (frameW > targetSingleW) {
+      const scale = targetSingleW / frameW;
+      frameW = Math.max(16, Math.round(frameW * scale));
+      frameH = Math.max(16, Math.round(frameH * scale));
+    }
+  }
+  const [normLeft, normRight] = await Promise.all([
+    sharp6(leftPng).resize(frameW, frameH, { fit: "cover" }).png().toBuffer(),
+    sharp6(rightPng).resize(frameW, frameH, { fit: "cover" }).png().toBuffer()
+  ]);
+  const gap = 20;
+  const contentW = mode === "side_by_side" ? frameW * 2 + gap : frameW;
+  const cardW = contentW + padding * 2;
+  const cardH = frameH + padding * 2 + headerH;
+  const headerParts = [];
+  if (options?.title) {
+    headerParts.push(`<text x="${cardW / 2}" y="${padding + 20}" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="24" font-weight="700" fill="#f8fafc">${escapeXml3(options.title)}</text>`);
+  }
+  if (options?.subtitle) {
+    headerParts.push(`<text x="${cardW / 2}" y="${padding + 44}" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="14" font-weight="500" fill="#cbd5e1">${escapeXml3(options.subtitle)}</text>`);
+  }
+  const topY = padding + headerH;
+  const base = buildBackdropBuffer(cardW, cardH, backdrop);
+  if (mode === "side_by_side") {
+    const leftX = padding;
+    const rightX = padding + frameW + gap;
+    const chromeSvg2 = `<svg width="${cardW}" height="${cardH}" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <filter id="shadow" x="-15%" y="-15%" width="130%" height="130%">
+          <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000000" flood-opacity="0.5"/>
+        </filter>
+      </defs>
+      <rect x="${leftX - 2}" y="${topY - 2}" width="${frameW + 4}" height="${frameH + 4}" rx="8" fill="#020617" filter="url(#shadow)" stroke="rgba(255,255,255,0.16)" stroke-width="1.5"/>
+      <rect x="${rightX - 2}" y="${topY - 2}" width="${frameW + 4}" height="${frameH + 4}" rx="8" fill="#020617" filter="url(#shadow)" stroke="rgba(255,255,255,0.16)" stroke-width="1.5"/>
+      ${headerParts.join("\n")}
+    </svg>`;
+    const badgesSvg = `<svg width="${cardW}" height="${cardH}" xmlns="http://www.w3.org/2000/svg">
+      ${badgeSvg(leftLabel, leftX + 14, topY + 14, "left", "#38bdf8")}
+      ${badgeSvg(rightLabel, rightX + 14, topY + 14, "left", "#34d399")}
+    </svg>`;
+    const buffer2 = await base.composite([
+      { input: Buffer.from(chromeSvg2, "utf8"), left: 0, top: 0 },
+      { input: normLeft, left: leftX, top: topY },
+      { input: normRight, left: rightX, top: topY },
+      { input: Buffer.from(badgesSvg, "utf8"), left: 0, top: 0 }
+    ]).png().toBuffer();
+    return { buffer: buffer2, width: cardW, height: cardH, mode };
+  }
+  const ratio = Math.max(0.1, Math.min(0.9, options?.splitRatio ?? 0.5));
+  const splitX = Math.max(1, Math.min(frameW - 1, Math.round(frameW * ratio)));
+  const rightWidth = frameW - splitX;
+  const rightSlice = await sharp6(normRight).extract({ left: splitX, top: 0, width: rightWidth, height: frameH }).png().toBuffer();
+  const frameX = padding;
+  const dividerX = frameX + splitX;
+  const handleY = topY + Math.round(frameH / 2);
+  const chromeSvg = `<svg width="${cardW}" height="${cardH}" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <filter id="shadow" x="-15%" y="-15%" width="130%" height="130%">
+        <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.55"/>
+      </filter>
+    </defs>
+    <rect x="${frameX - 2}" y="${topY - 2}" width="${frameW + 4}" height="${frameH + 4}" rx="8" fill="#020617" filter="url(#shadow)" stroke="rgba(255,255,255,0.18)" stroke-width="1.5"/>
+    ${headerParts.join("\n")}
+  </svg>`;
+  const overlaySvg = `<svg width="${cardW}" height="${cardH}" xmlns="http://www.w3.org/2000/svg">
+    <line x1="${dividerX}" y1="${topY}" x2="${dividerX}" y2="${topY + frameH}" stroke="#ffffff" stroke-width="2.5" stroke-opacity="0.92"/>
+    <circle cx="${dividerX}" cy="${handleY}" r="16" fill="rgba(2,6,23,0.86)" stroke="#ffffff" stroke-width="2"/>
+    <path d="M ${dividerX - 6} ${handleY} L ${dividerX - 2} ${handleY - 4} L ${dividerX - 2} ${handleY + 4} Z" fill="#ffffff"/>
+    <path d="M ${dividerX + 6} ${handleY} L ${dividerX + 2} ${handleY - 4} L ${dividerX + 2} ${handleY + 4} Z" fill="#ffffff"/>
+    ${badgeSvg(leftLabel, frameX + 14, topY + 14, "left", "#38bdf8")}
+    ${badgeSvg(rightLabel, frameX + frameW - 14, topY + 14, "right", "#34d399")}
+  </svg>`;
+  const buffer = await base.composite([
+    { input: Buffer.from(chromeSvg, "utf8"), left: 0, top: 0 },
+    { input: normLeft, left: frameX, top: topY },
+    { input: rightSlice, left: dividerX, top: topY },
+    { input: Buffer.from(overlaySvg, "utf8"), left: 0, top: 0 }
+  ]).png().toBuffer();
+  return { buffer, width: cardW, height: cardH, mode };
+}
+async function findFfmpeg() {
+  const candidate = process.env.SPYGLASS_FFMPEG ?? "ffmpeg";
+  try {
+    await execFileAsync(candidate, ["-version"], { timeout: 5e3 });
+    return candidate;
+  } catch {
+    return null;
+  }
+}
+async function encodeAnimation(framePngs, options) {
+  if (framePngs.length === 0) {
+    throw new Error("encodeAnimation requires at least one frame");
+  }
+  const ffmpeg = await findFfmpeg();
+  if (!ffmpeg) {
+    throw new Error("ffmpeg not found on PATH (required for showcase WebP/GIF/MP4 encoding). Set SPYGLASS_FFMPEG or install ffmpeg.");
+  }
+  const fps = Math.max(1, Math.min(60, options.fps ?? 15));
+  const outPath = path.resolve(options.outputPath);
+  await fsp.mkdir(path.dirname(outPath), { recursive: true });
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "spyglass-frames-"));
+  try {
+    for (let i = 0; i < framePngs.length; i++) {
+      const fname = `frame_${String(i).padStart(4, "0")}.png`;
+      await fsp.writeFile(path.join(tmpDir, fname), framePngs[i]);
+    }
+    const inputPattern = path.join(tmpDir, "frame_%04d.png");
+    const scaleFilter = options.maxWidth ? `scale='min(${options.maxWidth},iw)':-2:flags=lanczos` : "scale=trunc(iw/2)*2:trunc(ih/2)*2";
+    let args;
+    if (options.format === "webp") {
+      args = [
+        "-y",
+        "-framerate",
+        String(fps),
+        "-i",
+        inputPattern,
+        "-vf",
+        scaleFilter,
+        "-c:v",
+        "libwebp",
+        "-lossless",
+        "0",
+        "-quality",
+        "85",
+        "-loop",
+        "0",
+        outPath
+      ];
+    } else if (options.format === "gif") {
+      args = [
+        "-y",
+        "-framerate",
+        String(fps),
+        "-i",
+        inputPattern,
+        "-vf",
+        `${scaleFilter},split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3`,
+        "-loop",
+        "0",
+        outPath
+      ];
+    } else {
+      args = [
+        "-y",
+        "-framerate",
+        String(fps),
+        "-i",
+        inputPattern,
+        "-vf",
+        scaleFilter,
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-crf",
+        "18",
+        "-movflags",
+        "+faststart",
+        outPath
+      ];
+    }
+    await execFileAsync(ffmpeg, args, { timeout: 12e4 });
+    const stat = await fsp.stat(outPath);
+    return {
+      outputPath: outPath,
+      format: options.format,
+      frameCount: framePngs.length,
+      fps,
+      sizeBytes: stat.size
+    };
+  } finally {
+    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {
+    });
+  }
+}
+
+// packages/mcp/dist/session.js
+import fs6 from "node:fs";
+import fsp12 from "node:fs/promises";
+import path14 from "node:path";
+import { z as z3 } from "zod";
+
+// packages/protocol/dist/state.js
+import { z } from "zod";
+var PROTOCOL_VERSION = "0.1.0";
+var CaptureRegionSchema = z.enum([
+  "full",
+  "gui",
+  "chat",
+  "scoreboard",
+  "tablist",
+  "bossbar",
+  "actionbar",
+  "title",
+  "hotbar"
+]);
+var BoundingBox2DSchema = z.object({
+  x: z.number().int(),
+  y: z.number().int(),
+  width: z.number().int().nonnegative(),
+  height: z.number().int().nonnegative()
+});
+var SlotItemSchema = z.object({
+  slot: z.number().int().nonnegative(),
+  itemId: z.string(),
+  count: z.number().int().nonnegative(),
+  displayName: z.string().nullable(),
+  lore: z.array(z.string()),
+  customModelData: z.number().nullable().optional(),
+  itemModel: z.string().nullable().optional(),
+  x: z.number().int().optional(),
+  y: z.number().int().optional()
+});
+var ScreenWidgetSchema = z.object({
+  index: z.number().int().nonnegative(),
+  className: z.string(),
+  label: z.string(),
+  x: z.number().int(),
+  y: z.number().int(),
+  width: z.number().int().nonnegative(),
+  height: z.number().int().nonnegative(),
+  active: z.boolean(),
+  visible: z.boolean(),
+  isEditBox: z.boolean().default(false),
+  value: z.string().optional()
+});
+var ScreenStateSchema = z.object({
+  className: z.string(),
+  title: z.string(),
+  isContainer: z.boolean(),
+  slotCount: z.number().int().nonnegative(),
+  slots: z.array(SlotItemSchema),
+  widgets: z.array(ScreenWidgetSchema).optional(),
+  bounds: BoundingBox2DSchema.nullable().optional()
+});
+var ScoreboardStateSchema = z.object({
+  title: z.string(),
+  lines: z.array(z.string())
+});
+var BossbarStateSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  progress: z.number(),
+  color: z.string(),
+  overlay: z.string()
+});
+var TitleStateSchema = z.object({
+  title: z.string().nullable(),
+  subtitle: z.string().nullable()
+});
+var DisplayEntitySchema = z.object({
+  type: z.enum(["text_display", "item_display", "block_display", "armor_stand"]),
+  uuid: z.string(),
+  x: z.number(),
+  y: z.number(),
+  z: z.number(),
+  distance: z.number(),
+  text: z.string().nullable()
+});
+var PlayerStateSchema = z.object({
+  name: z.string(),
+  uuid: z.string(),
+  x: z.number(),
+  y: z.number(),
+  z: z.number(),
+  yaw: z.number(),
+  pitch: z.number(),
+  dimension: z.string(),
+  selectedHotbarSlot: z.number().int().min(0).max(8)
+});
+var ClientStateSchema = z.object({
+  protocolVersion: z.string(),
+  mcVersion: z.string(),
+  modVersion: z.string(),
+  inWorld: z.boolean(),
+  serverAddress: z.string().nullable(),
+  resourcePackLoading: z.boolean(),
+  pendingChunkBuilds: z.number().int().nonnegative(),
+  fps: z.number().int().nonnegative(),
+  windowWidth: z.number().int().nonnegative(),
+  windowHeight: z.number().int().nonnegative(),
+  guiScale: z.number().int().nonnegative().default(1),
+  player: PlayerStateSchema.nullable(),
+  screen: ScreenStateSchema.nullable(),
+  scoreboard: ScoreboardStateSchema.nullable(),
+  bossbars: z.array(BossbarStateSchema),
+  title: TitleStateSchema.nullable().default(null),
+  actionbar: z.string().nullable().default(null),
+  recentChat: z.array(z.string()),
+  nearbyDisplays: z.array(DisplayEntitySchema).default([]),
+  warnings: z.array(z.string())
+});
+
+// packages/protocol/dist/rpc.js
+import { z as z2 } from "zod";
+var PingParamsSchema = z2.object({});
+var PingResultSchema = z2.object({
+  protocolVersion: z2.string(),
+  mcVersion: z2.string(),
+  modVersion: z2.string(),
+  inWorld: z2.boolean(),
+  serverAddress: z2.string().nullable(),
+  screenClass: z2.string().nullable()
+});
+var ConnectParamsSchema = z2.object({
+  host: z2.string().min(1),
+  port: z2.number().int().min(1).max(65535),
+  timeoutMs: z2.number().int().positive().default(3e4)
+});
+var ConnectResultSchema = z2.object({
+  connected: z2.boolean(),
+  serverAddress: z2.string(),
+  playerName: z2.string()
+});
+var DisconnectParamsSchema = z2.object({
+  reason: z2.string().optional()
+});
+var DisconnectResultSchema = z2.object({
+  disconnected: z2.boolean()
+});
+var SendCommandParamsSchema = z2.object({
+  command: z2.string().min(1)
+});
+var SendCommandResultSchema = z2.object({
+  sent: z2.boolean()
+});
+var WaitReadyParamsSchema = z2.object({
+  waitForChunks: z2.boolean().default(true),
+  waitForResourcePack: z2.boolean().default(true),
+  settleFrames: z2.number().int().min(0).max(120).default(3),
+  timeoutMs: z2.number().int().positive().default(2e4)
+});
+var WaitReadyResultSchema = z2.object({
+  ready: z2.boolean(),
+  elapsedMs: z2.number().nonnegative(),
+  pendingChunkBuilds: z2.number().int().nonnegative()
+});
+var CaptureParamsSchema = z2.object({
+  width: z2.number().int().min(64).max(7680).optional(),
+  height: z2.number().int().min(64).max(4320).optional(),
+  hideHud: z2.boolean().default(false),
+  hideHand: z2.boolean().default(false),
+  guiScale: z2.number().int().min(0).max(6).optional(),
+  region: CaptureRegionSchema.default("full"),
+  settleTicks: z2.number().int().min(0).max(60).default(2)
+});
+var CaptureResultSchema = z2.object({
+  mimeType: z2.literal("image/png"),
+  width: z2.number().int().positive(),
+  height: z2.number().int().positive(),
+  guiScale: z2.number().int().positive().optional(),
+  base64: z2.string().min(1),
+  bounds: BoundingBox2DSchema.nullable().optional(),
+  regions: z2.record(BoundingBox2DSchema).optional()
+});
+var ClickSlotParamsSchema = z2.object({
+  slot: z2.number().int().nonnegative(),
+  button: z2.enum(["left", "right", "shift_left", "shift_right", "middle", "drop"]).default("left")
+});
+var ClickSlotResultSchema = z2.object({
+  clicked: z2.boolean(),
+  slot: z2.number().int().nonnegative()
+});
+var HoverSlotParamsSchema = z2.object({
+  slot: z2.number().int().nonnegative(),
+  shift: z2.boolean().default(false),
+  ctrl: z2.boolean().default(false),
+  alt: z2.boolean().default(false)
+});
+var HoverSlotResultSchema = z2.object({
+  hovered: z2.boolean(),
+  slot: z2.number().int().nonnegative(),
+  mouseX: z2.number(),
+  mouseY: z2.number(),
+  itemName: z2.string().nullable().optional(),
+  lore: z2.array(z2.string()).optional()
+});
+var ClearHoverParamsSchema = z2.object({});
+var ClearHoverResultSchema = z2.object({
+  cleared: z2.boolean()
+});
+var CloseScreenParamsSchema = z2.object({});
+var CloseScreenResultSchema = z2.object({
+  closed: z2.boolean()
+});
+var SetCameraParamsSchema = z2.object({
+  x: z2.number(),
+  y: z2.number(),
+  z: z2.number(),
+  yaw: z2.number(),
+  pitch: z2.number(),
+  fov: z2.number().min(15).max(120).optional(),
+  hideHand: z2.boolean().default(true)
+});
+var SetCameraResultSchema = z2.object({
+  active: z2.boolean(),
+  x: z2.number(),
+  y: z2.number(),
+  z: z2.number(),
+  yaw: z2.number(),
+  pitch: z2.number(),
+  fov: z2.number().nullable()
+});
+var ResetCameraParamsSchema = z2.object({});
+var ResetCameraResultSchema = z2.object({
+  active: z2.boolean()
+});
+var UseItemParamsSchema = z2.object({
+  hand: z2.enum(["main", "off"]).default("main"),
+  slot: z2.number().int().min(0).max(8).optional()
+});
+var UseItemResultSchema = z2.object({
+  used: z2.boolean(),
+  result: z2.string()
+});
+var ClearChatParamsSchema = z2.object({});
+var ClearChatResultSchema = z2.object({
+  cleared: z2.boolean()
+});
+var OpenSingleplayerParamsSchema = z2.object({
+  worldName: z2.string().min(1).default("spyglass_test"),
+  flat: z2.boolean().default(true),
+  reset: z2.boolean().default(true),
+  timeoutMs: z2.number().int().positive().default(6e4)
+});
+var OpenSingleplayerResultSchema = z2.object({
+  joined: z2.boolean(),
+  worldName: z2.string(),
+  playerName: z2.string()
+});
+var ServerCommandParamsSchema = z2.object({
+  command: z2.string().min(1)
+});
+var ServerCommandResultSchema = z2.object({
+  executed: z2.boolean()
+});
+var InteractBlockParamsSchema = z2.object({
+  x: z2.number().int(),
+  y: z2.number().int(),
+  z: z2.number().int(),
+  face: z2.enum(["up", "down", "north", "south", "east", "west"]).default("up"),
+  hand: z2.enum(["main", "off"]).default("main"),
+  slot: z2.number().int().min(0).max(8).optional()
+});
+var InteractBlockResultSchema = z2.object({
+  interacted: z2.boolean(),
+  result: z2.string(),
+  screenClass: z2.string().nullable().optional()
+});
+var ClickWidgetParamsSchema = z2.object({
+  index: z2.number().int().nonnegative().optional(),
+  label: z2.string().min(1).optional(),
+  x: z2.number().optional(),
+  y: z2.number().optional(),
+  button: z2.enum(["left", "right", "middle"]).default("left")
+});
+var ClickWidgetResultSchema = z2.object({
+  clicked: z2.boolean(),
+  label: z2.string().nullable().optional(),
+  x: z2.number(),
+  y: z2.number()
+});
+var TypeTextParamsSchema = z2.object({
+  text: z2.string(),
+  widgetIndex: z2.number().int().nonnegative().optional(),
+  widgetLabel: z2.string().min(1).optional(),
+  clearFirst: z2.boolean().default(false),
+  submit: z2.boolean().default(false)
+});
+var TypeTextResultSchema = z2.object({
+  typed: z2.boolean(),
+  value: z2.string().nullable().optional()
+});
+var PressKeyParamsSchema = z2.object({
+  key: z2.string().min(1),
+  shift: z2.boolean().default(false),
+  ctrl: z2.boolean().default(false),
+  alt: z2.boolean().default(false)
+});
+var PressKeyResultSchema = z2.object({
+  pressed: z2.boolean(),
+  keyCode: z2.number().int()
+});
+var LensMethodMap = {
+  ping: { params: PingParamsSchema, result: PingResultSchema },
+  connect: { params: ConnectParamsSchema, result: ConnectResultSchema },
+  disconnect: { params: DisconnectParamsSchema, result: DisconnectResultSchema },
+  open_singleplayer: { params: OpenSingleplayerParamsSchema, result: OpenSingleplayerResultSchema },
+  server_command: { params: ServerCommandParamsSchema, result: ServerCommandResultSchema },
+  get_state: { params: z2.object({}), result: ClientStateSchema },
+  send_command: { params: SendCommandParamsSchema, result: SendCommandResultSchema },
+  wait_ready: { params: WaitReadyParamsSchema, result: WaitReadyResultSchema },
+  capture: { params: CaptureParamsSchema, result: CaptureResultSchema },
+  click_slot: { params: ClickSlotParamsSchema, result: ClickSlotResultSchema },
+  hover_slot: { params: HoverSlotParamsSchema, result: HoverSlotResultSchema },
+  clear_hover: { params: ClearHoverParamsSchema, result: ClearHoverResultSchema },
+  close_screen: { params: CloseScreenParamsSchema, result: CloseScreenResultSchema },
+  set_camera: { params: SetCameraParamsSchema, result: SetCameraResultSchema },
+  reset_camera: { params: ResetCameraParamsSchema, result: ResetCameraResultSchema },
+  use_item: { params: UseItemParamsSchema, result: UseItemResultSchema },
+  interact_block: { params: InteractBlockParamsSchema, result: InteractBlockResultSchema },
+  click_widget: { params: ClickWidgetParamsSchema, result: ClickWidgetResultSchema },
+  type_text: { params: TypeTextParamsSchema, result: TypeTextResultSchema },
+  press_key: { params: PressKeyParamsSchema, result: PressKeyResultSchema },
+  clear_chat: { params: ClearChatParamsSchema, result: ClearChatResultSchema }
+};
+var RpcRequestSchema = z2.object({
+  id: z2.string().min(1),
+  protocolVersion: z2.string().default(PROTOCOL_VERSION),
+  method: z2.string().min(1),
+  params: z2.record(z2.unknown()).default({})
+});
+var RpcErrorPayloadSchema = z2.object({
+  code: z2.string().min(1),
+  message: z2.string(),
+  details: z2.unknown().optional()
+});
+var RpcResponseSchema = z2.union([
+  z2.object({
+    id: z2.string().min(1),
+    ok: z2.literal(true),
+    result: z2.unknown()
+  }),
+  z2.object({
+    id: z2.string().min(1),
+    ok: z2.literal(false),
+    error: RpcErrorPayloadSchema
+  })
+]);
+var RpcEventSchema = z2.object({
+  event: z2.enum([
+    "ready",
+    "connected",
+    "disconnected",
+    "chat",
+    "title",
+    "actionbar",
+    "gui_open",
+    "gui_close",
+    "resource_pack",
+    "warning"
+  ]),
+  timestamp: z2.number(),
+  payload: z2.record(z2.unknown()).default({})
+});
+
+// packages/runtime/dist/paths.js
+import os2 from "node:os";
+import path2 from "node:path";
+var DEFAULT_MC_VERSION = "26.3";
+var SPYGLASS_GITHUB_REPO = "Skullmc1/Spyglass";
+var MIN_JAVA_MAJOR = 25;
+function getJavaVersionRange(mcVersion) {
+  const parts = mcVersion.split(".").map((n) => Number.parseInt(n, 10));
+  const major = parts[0] ?? 26;
+  const minor = parts[1] ?? 0;
+  const patch = parts[2] ?? 0;
+  if (major >= 26) {
+    return { minMajor: 25, preferredMajor: 25 };
+  }
+  if (major === 1 && (minor >= 21 || minor === 20 && patch >= 5)) {
+    return { minMajor: 21, maxMajor: 25, preferredMajor: 21 };
+  }
+  return { minMajor: 17, maxMajor: 21, preferredMajor: 17 };
+}
+function getRequiredJavaMajor(mcVersion) {
+  return getJavaVersionRange(mcVersion).minMajor;
+}
+function getSpyglassPaths(customRoot) {
+  const root = path2.resolve(customRoot ?? process.env.SPYGLASS_HOME ?? path2.join(os2.homedir(), ".spyglass"));
+  const minecraftDir = path2.join(root, "minecraft");
+  return {
+    root,
+    javaDir: path2.join(root, "java"),
+    minecraftDir,
+    versionsDir: path2.join(minecraftDir, "versions"),
+    librariesDir: path2.join(minecraftDir, "libraries"),
+    assetsDir: path2.join(minecraftDir, "assets"),
+    nativesDir: path2.join(minecraftDir, "natives"),
+    modsCacheDir: path2.join(minecraftDir, "mods"),
+    lensDir: path2.join(root, "lens"),
+    paperDir: path2.join(root, "paper"),
+    neoforgeDir: path2.join(root, "neoforge"),
+    instancesDir: path2.join(root, "instances")
+  };
+}
+
+// packages/runtime/dist/download.js
+import crypto from "node:crypto";
+import fs from "node:fs";
+import fsp2 from "node:fs/promises";
+import path3 from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+var USER_AGENT = "Spyglass/0.1.0 (https://github.com/spyglass)";
+async function fileHash(filePath, algo) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash(algo);
+    const stream = fs.createReadStream(filePath);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("end", () => resolve(hash.digest("hex")));
+    stream.on("error", reject);
+  });
+}
+async function verifyFile(filePath, expected) {
+  try {
+    const stat = await fsp2.stat(filePath);
+    if (!stat.isFile() || stat.size === 0)
+      return false;
+    if (expected?.sha256) {
+      return await fileHash(filePath, "sha256") === expected.sha256.toLowerCase();
+    }
+    if (expected?.sha1) {
+      return await fileHash(filePath, "sha1") === expected.sha1.toLowerCase();
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function fetchJson(url, timeoutMs = 2e4) {
+  const res = await fetch(url, {
+    headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+    signal: AbortSignal.timeout(timeoutMs)
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} fetching ${url}: ${await res.text().catch(() => "")}`);
+  }
+  return await res.json();
+}
+async function downloadFile(opts) {
+  if (await verifyFile(opts.dest, { sha1: opts.sha1, sha256: opts.sha256 })) {
+    return { cached: true };
+  }
+  await fsp2.mkdir(path3.dirname(opts.dest), { recursive: true });
+  const tmpPath = `${opts.dest}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    const res = await fetch(opts.url, {
+      headers: { "User-Agent": USER_AGENT },
+      signal: AbortSignal.timeout(12e4)
+    });
+    if (!res.ok || !res.body) {
+      throw new Error(`HTTP ${res.status} downloading ${opts.url}`);
+    }
+    const nodeStream = Readable.fromWeb(res.body);
+    await pipeline(nodeStream, fs.createWriteStream(tmpPath));
+    if (opts.sha256) {
+      const actual = await fileHash(tmpPath, "sha256");
+      if (actual !== opts.sha256.toLowerCase()) {
+        throw new Error(`SHA256 mismatch for ${opts.url}: expected ${opts.sha256}, got ${actual}`);
+      }
+    } else if (opts.sha1) {
+      const actual = await fileHash(tmpPath, "sha1");
+      if (actual !== opts.sha1.toLowerCase()) {
+        throw new Error(`SHA1 mismatch for ${opts.url}: expected ${opts.sha1}, got ${actual}`);
+      }
+    }
+    await fsp2.rename(tmpPath, opts.dest);
+    return { cached: false };
+  } catch (err) {
+    await fsp2.rm(tmpPath, { force: true }).catch(() => {
+    });
+    throw err;
+  }
+}
+async function runWithConcurrency(items, concurrency, worker) {
+  let cursor = 0;
+  const runners = Array.from({ length: Math.min(concurrency, Math.max(1, items.length)) }, async () => {
+    while (true) {
+      const idx = cursor++;
+      if (idx >= items.length)
+        return;
+      await worker(items[idx], idx);
+    }
+  });
+  await Promise.all(runners);
+}
+
+// packages/runtime/dist/java.js
+import { execFile as execFile2 } from "node:child_process";
+import fs2 from "node:fs";
+import fsp3 from "node:fs/promises";
+import path4 from "node:path";
+import { promisify as promisify2 } from "node:util";
+var execFileAsync2 = promisify2(execFile2);
+function parseJavaMajorVersion(output) {
+  const match = output.match(/version\s+"([^"]+)"/i);
+  if (!match)
+    return null;
+  const raw = match[1];
+  const parts = raw.split(/[._+-]/);
+  const first = Number.parseInt(parts[0] ?? "", 10);
+  if (Number.isNaN(first))
+    return null;
+  if (first === 1 && parts[1]) {
+    const second = Number.parseInt(parts[1], 10);
+    return Number.isNaN(second) ? null : { major: second, raw };
+  }
+  return { major: first, raw };
+}
+async function probeJava(executable, source) {
+  try {
+    const { stdout, stderr } = await execFileAsync2(executable, ["-version"], {
+      timeout: 5e3
+    });
+    const combined = `${stdout}
+${stderr}`;
+    const parsed = parseJavaMajorVersion(combined);
+    if (!parsed)
+      return null;
+    return {
+      executable,
+      majorVersion: parsed.major,
+      rawVersion: parsed.raw,
+      source
+    };
+  } catch {
+    return null;
+  }
+}
+function collectManagedJavaCandidates(javaDir, exeName) {
+  const out = [];
+  if (!fs2.existsSync(javaDir))
+    return out;
+  for (const entry of fs2.readdirSync(javaDir, { withFileTypes: true })) {
+    if (!entry.isDirectory())
+      continue;
+    const base = path4.join(javaDir, entry.name);
+    out.push(path4.join(base, "bin", exeName));
+    out.push(path4.join(base, "Contents", "Home", "bin", exeName));
+    try {
+      for (const sub of fs2.readdirSync(base, { withFileTypes: true })) {
+        if (!sub.isDirectory())
+          continue;
+        const subDir = path4.join(base, sub.name);
+        out.push(path4.join(subDir, "bin", exeName));
+        out.push(path4.join(subDir, "Contents", "Home", "bin", exeName));
+      }
+    } catch {
+    }
+  }
+  return out;
+}
+async function findJavaRuntime(paths, minMajor = MIN_JAVA_MAJOR, maxMajor) {
+  const exeName = process.platform === "win32" ? "java.exe" : "java";
+  const candidates = [];
+  if (process.env.SPYGLASS_JAVA) {
+    candidates.push({ exe: process.env.SPYGLASS_JAVA, source: "env" });
+  }
+  if (process.env.JAVA_HOME) {
+    candidates.push({ exe: path4.join(process.env.JAVA_HOME, "bin", exeName), source: "env" });
+  }
+  for (const exe of collectManagedJavaCandidates(paths.javaDir, exeName)) {
+    candidates.push({ exe, source: "managed" });
+  }
+  candidates.push({ exe: exeName, source: "path" });
+  if (process.platform === "win32") {
+    for (const base of [
+      "C:\\Program Files\\Java",
+      "C:\\Program Files\\Eclipse Adoptium",
+      "C:\\Program Files\\Microsoft"
+    ]) {
+      if (fs2.existsSync(base)) {
+        for (const entry of fs2.readdirSync(base, { withFileTypes: true })) {
+          if (entry.isDirectory()) {
+            candidates.push({ exe: path4.join(base, entry.name, "bin", exeName), source: "system" });
+          }
+        }
+      }
+    }
+  }
+  let best = null;
+  const seen = /* @__PURE__ */ new Set();
+  for (const c of candidates) {
+    const key = c.exe.toLowerCase();
+    if (seen.has(key))
+      continue;
+    seen.add(key);
+    const info = await probeJava(c.exe, c.source);
+    if (!info)
+      continue;
+    if (info.majorVersion < minMajor)
+      continue;
+    if (maxMajor !== void 0 && info.majorVersion > maxMajor)
+      continue;
+    if (!best || info.majorVersion > best.majorVersion) {
+      best = info;
+    }
+  }
+  return best;
+}
+function adoptiumOs() {
+  if (process.platform === "win32")
+    return "windows";
+  if (process.platform === "darwin")
+    return "mac";
+  return "linux";
+}
+function adoptiumArch() {
+  if (process.arch === "arm64")
+    return "aarch64";
+  return "x64";
+}
+async function ensureJavaRuntime(paths, minMajor = MIN_JAVA_MAJOR, maxMajor, preferredMajor = minMajor) {
+  const existing = await findJavaRuntime(paths, minMajor, maxMajor);
+  if (existing)
+    return existing;
+  const osName = adoptiumOs();
+  const archName = adoptiumArch();
+  const ext = process.platform === "win32" ? "zip" : "tar.gz";
+  const targetDir = path4.join(paths.javaDir, `temurin-${preferredMajor}`);
+  const archivePath = path4.join(paths.javaDir, `temurin-${preferredMajor}.${ext}`);
+  await fsp3.mkdir(targetDir, { recursive: true });
+  const url = `https://api.adoptium.net/v3/binary/latest/${preferredMajor}/ga/${osName}/${archName}/jdk/hotspot/normal/eclipse`;
+  await downloadFile({ url, dest: archivePath });
+  await execFileAsync2("tar", ["-xf", archivePath, "-C", targetDir], { timeout: 12e4 });
+  await fsp3.rm(archivePath, { force: true });
+  const provisioned = await findJavaRuntime(paths, minMajor, maxMajor);
+  if (!provisioned) {
+    throw new Error(`Provisioned Temurin JDK ${preferredMajor} into ${targetDir} but failed to locate a compatible java executable.`);
+  }
+  return provisioned;
+}
+
+// packages/runtime/dist/mojang.js
+import fsp4 from "node:fs/promises";
+import path5 from "node:path";
+var PISTON_MANIFEST_URL = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
+var RESOURCES_BASE_URL = "https://resources.download.minecraft.net";
+function currentMojangOs() {
+  if (process.platform === "win32")
+    return "windows";
+  if (process.platform === "darwin")
+    return "osx";
+  return "linux";
+}
+function currentMojangArch() {
+  if (process.arch === "ia32")
+    return "x86";
+  if (process.arch === "arm64")
+    return "arm64";
+  return "x64";
+}
+function evaluateRules(rules, features = {}) {
+  if (!rules || rules.length === 0)
+    return true;
+  const osName = currentMojangOs();
+  const osArch = currentMojangArch();
+  let allowed = false;
+  for (const rule of rules) {
+    let matches = true;
+    if (rule.os?.name && rule.os.name !== osName) {
+      matches = false;
+    }
+    if (rule.os?.arch && rule.os.arch !== osArch) {
+      matches = false;
+    }
+    if (rule.features) {
+      for (const [k, v] of Object.entries(rule.features)) {
+        if (Boolean(features[k]) !== v) {
+          matches = false;
+          break;
+        }
+      }
+    }
+    if (matches) {
+      allowed = rule.action === "allow";
+    }
+  }
+  return allowed;
+}
+async function fetchVersionManifest(paths, mcVersion = DEFAULT_MC_VERSION) {
+  const versionDir = path5.join(paths.versionsDir, mcVersion);
+  const manifestPath = path5.join(versionDir, `${mcVersion}.json`);
+  try {
+    const raw = await fsp4.readFile(manifestPath, "utf8");
+    return JSON.parse(raw);
+  } catch {
+  }
+  const top = await fetchJson(PISTON_MANIFEST_URL);
+  const entry = top.versions.find((v) => v.id === mcVersion);
+  if (!entry) {
+    throw new Error(`Minecraft version "${mcVersion}" not found in Mojang manifest`);
+  }
+  await downloadFile({ url: entry.url, dest: manifestPath, sha1: entry.sha1 });
+  return JSON.parse(await fsp4.readFile(manifestPath, "utf8"));
+}
+async function provisionMinecraftClient(paths, mcVersion = DEFAULT_MC_VERSION, onProgress, options) {
+  onProgress?.({ stage: "manifest", completed: 0, total: 1, detail: `Fetching MC ${mcVersion}` });
+  const manifest = await fetchVersionManifest(paths, mcVersion);
+  onProgress?.({ stage: "manifest", completed: 1, total: 1 });
+  const versionDir = path5.join(paths.versionsDir, mcVersion);
+  const clientJar = path5.join(versionDir, `${mcVersion}.jar`);
+  onProgress?.({ stage: "client", completed: 0, total: 1, detail: "client.jar" });
+  await downloadFile({
+    url: manifest.downloads.client.url,
+    dest: clientJar,
+    sha1: manifest.downloads.client.sha1
+  });
+  onProgress?.({ stage: "client", completed: 1, total: 1 });
+  const activeLibs = manifest.libraries.filter((lib) => evaluateRules(lib.rules) && Boolean(lib.downloads?.artifact));
+  let libsDone = 0;
+  const libraryJars = [];
+  await runWithConcurrency(activeLibs, 12, async (lib) => {
+    const art = lib.downloads.artifact;
+    const dest = path5.join(paths.librariesDir, ...art.path.split("/"));
+    await downloadFile({ url: art.url, dest, sha1: art.sha1 });
+    libraryJars.push(dest);
+    libsDone++;
+    onProgress?.({ stage: "libraries", completed: libsDone, total: activeLibs.length });
+  });
+  const assetIndexPath = path5.join(paths.assetsDir, "indexes", `${manifest.assetIndex.id}.json`);
+  await downloadFile({
+    url: manifest.assetIndex.url,
+    dest: assetIndexPath,
+    sha1: manifest.assetIndex.sha1
+  });
+  if (!options?.skipAssets) {
+    const verifiedStampPath = path5.join(paths.assetsDir, "indexes", `${manifest.assetIndex.id}.verified`);
+    let alreadyVerified = false;
+    try {
+      const stamp = (await fsp4.readFile(verifiedStampPath, "utf8")).trim();
+      alreadyVerified = stamp === manifest.assetIndex.sha1;
+    } catch {
+      alreadyVerified = false;
+    }
+    if (!alreadyVerified) {
+      const assetIndex = JSON.parse(await fsp4.readFile(assetIndexPath, "utf8"));
+      const uniqueHashes = /* @__PURE__ */ new Map();
+      for (const obj of Object.values(assetIndex.objects)) {
+        uniqueHashes.set(obj.hash, obj.hash.slice(0, 2));
+      }
+      const entries = [...uniqueHashes.entries()];
+      let assetsDone = 0;
+      await runWithConcurrency(entries, 16, async ([hash, prefix]) => {
+        const dest = path5.join(paths.assetsDir, "objects", prefix, hash);
+        await downloadFile({
+          url: `${RESOURCES_BASE_URL}/${prefix}/${hash}`,
+          dest,
+          sha1: hash
+        });
+        assetsDone++;
+        if (assetsDone % 100 === 0 || assetsDone === entries.length) {
+          onProgress?.({ stage: "assets", completed: assetsDone, total: entries.length });
+        }
+      });
+      await fsp4.writeFile(verifiedStampPath, `${manifest.assetIndex.sha1}
+`, "utf8");
+    }
+  }
+  const nativesDir = path5.join(paths.nativesDir, mcVersion);
+  await fsp4.mkdir(nativesDir, { recursive: true });
+  return {
+    version: mcVersion,
+    manifest,
+    clientJar,
+    libraryJars,
+    assetIndexId: manifest.assetIndex.id,
+    assetsDir: paths.assetsDir,
+    nativesDir
+  };
+}
+
+// packages/runtime/dist/fabric.js
+import fsp5 from "node:fs/promises";
+import path6 from "node:path";
+var FABRIC_META_BASE = "https://meta.fabricmc.net/v2";
+var MODRINTH_API_BASE = "https://api.modrinth.com/v2";
+function mavenCoordToPath(coord) {
+  const parts = coord.split(":");
+  const group = parts[0].replaceAll(".", "/");
+  const artifact = parts[1];
+  const version = parts[2];
+  const classifier = parts[3] ? `-${parts[3]}` : "";
+  return `${group}/${artifact}/${version}/${artifact}-${version}${classifier}.jar`;
+}
+async function provisionFabric(paths, mcVersion = DEFAULT_MC_VERSION, preferredLoaderVersion) {
+  let loaderVersion = preferredLoaderVersion;
+  if (!loaderVersion) {
+    const loaders = await fetchJson(`${FABRIC_META_BASE}/versions/loader/${encodeURIComponent(mcVersion)}`);
+    const chosen = loaders.find((l) => l.loader.stable) ?? loaders[0];
+    if (!chosen) {
+      throw new Error(`No Fabric Loader found for Minecraft ${mcVersion}`);
+    }
+    loaderVersion = chosen.loader.version;
+  }
+  const profileDir = path6.join(paths.versionsDir, `fabric-${loaderVersion}-${mcVersion}`);
+  const profilePath = path6.join(profileDir, "profile.json");
+  let profile;
+  try {
+    profile = JSON.parse(await fsp5.readFile(profilePath, "utf8"));
+  } catch {
+    profile = await fetchJson(`${FABRIC_META_BASE}/versions/loader/${encodeURIComponent(mcVersion)}/${encodeURIComponent(loaderVersion)}/profile/json`);
+    await fsp5.mkdir(profileDir, { recursive: true });
+    await fsp5.writeFile(profilePath, JSON.stringify(profile, null, 2), "utf8");
+  }
+  const libraryJars = [];
+  await runWithConcurrency(profile.libraries, 8, async (lib) => {
+    const relPath = mavenCoordToPath(lib.name);
+    const baseUrl = (lib.url ?? "https://maven.fabricmc.net/").replace(/\/?$/, "/");
+    const dest = path6.join(paths.librariesDir, ...relPath.split("/"));
+    await downloadFile({
+      url: `${baseUrl}${relPath}`,
+      dest,
+      sha1: lib.sha1,
+      sha256: lib.sha256
+    });
+    libraryJars.push(dest);
+  });
+  const modCacheDir = path6.join(paths.modsCacheDir, mcVersion);
+  await fsp5.mkdir(modCacheDir, { recursive: true });
+  const metaPath = path6.join(modCacheDir, "fabric-api.meta.json");
+  let fabricApiJar;
+  let fabricApiVersion;
+  try {
+    const cached = JSON.parse(await fsp5.readFile(metaPath, "utf8"));
+    const candidate = path6.join(modCacheDir, cached.file);
+    await fsp5.access(candidate);
+    fabricApiJar = candidate;
+    fabricApiVersion = cached.version;
+  } catch {
+    const versions = await fetchJson(`${MODRINTH_API_BASE}/project/fabric-api/version?game_versions=${encodeURIComponent(JSON.stringify([mcVersion]))}&loaders=${encodeURIComponent(JSON.stringify(["fabric"]))}`);
+    const latest = versions[0];
+    if (!latest || latest.files.length === 0) {
+      throw new Error(`No Fabric API build found on Modrinth for Minecraft ${mcVersion}`);
+    }
+    const file = latest.files.find((f) => f.primary) ?? latest.files[0];
+    fabricApiJar = path6.join(modCacheDir, file.filename);
+    fabricApiVersion = latest.version_number;
+    await downloadFile({
+      url: file.url,
+      dest: fabricApiJar,
+      sha1: file.hashes?.sha1
+    });
+    await fsp5.writeFile(metaPath, JSON.stringify({ version: fabricApiVersion, file: file.filename, sha1: file.hashes?.sha1 }, null, 2), "utf8");
+  }
+  return {
+    mcVersion,
+    loaderVersion,
+    profile,
+    libraryJars,
+    fabricApiJar,
+    fabricApiVersion
+  };
+}
+
+// packages/runtime/dist/neoforge.js
+import { spawn } from "node:child_process";
+import fs3 from "node:fs";
+import fsp6 from "node:fs/promises";
+import path7 from "node:path";
+var NEOFORGE_MAVEN_BASE = "https://maven.neoforged.net/releases";
+function parseNeoForgeVersionsFromMetadata(xml, mcVersion) {
+  const versions = [];
+  const regex = /<version>([^<]+)<\/version>/g;
+  let match;
+  while ((match = regex.exec(xml)) !== null) {
+    const v = match[1]?.trim();
+    if (v)
+      versions.push(v);
+  }
+  const directPrefix = `${mcVersion}.`;
+  const direct = versions.filter((v) => v.startsWith(directPrefix));
+  if (direct.length > 0)
+    return direct;
+  const stripped = mcVersion.replace(/^1\./, "");
+  if (stripped !== mcVersion) {
+    return versions.filter((v) => v.startsWith(`${stripped}.`));
+  }
+  return [];
+}
+function resolveNeoForgeArgs(entries, vars) {
+  if (!entries)
+    return [];
+  const out = [];
+  for (const entry of entries) {
+    if (typeof entry === "string") {
+      out.push(substituteVars(entry, vars));
+    } else if (evaluateRules(entry.rules)) {
+      const vals = Array.isArray(entry.value) ? entry.value : [entry.value];
+      for (const v of vals) {
+        out.push(substituteVars(v, vars));
+      }
+    }
+  }
+  return out;
+}
+function substituteVars(input, vars) {
+  return input.replace(/\$\{([a-zA-Z0-9_]+)\}/g, (full, key) => vars[key] ?? full);
+}
+async function fetchLatestNeoForgeVersion(mcVersion) {
+  const url = `${NEOFORGE_MAVEN_BASE}/net/neoforged/neoforge/maven-metadata.xml`;
+  const res = await fetch(url, {
+    headers: { "User-Agent": "Spyglass/0.2.0" },
+    signal: AbortSignal.timeout(3e4)
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to fetch NeoForge metadata (${res.status} ${res.statusText})`);
+  }
+  const xml = await res.text();
+  const matching = parseNeoForgeVersionsFromMetadata(xml, mcVersion);
+  if (matching.length === 0) {
+    throw new Error(`No NeoForge builds found on maven.neoforged.net for Minecraft ${mcVersion}`);
+  }
+  return matching[matching.length - 1];
+}
+async function runInstaller(javaExecutable, installerJar, minecraftDir, workDir) {
+  await new Promise((resolve, reject) => {
+    const logs = [];
+    const proc = spawn(javaExecutable, ["-jar", installerJar, "--install-client", minecraftDir], {
+      cwd: workDir,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true
+    });
+    const onChunk = (chunk) => {
+      for (const line of chunk.toString("utf8").split(/\r?\n/)) {
+        if (!line)
+          continue;
+        logs.push(line);
+        if (logs.length > 80)
+          logs.shift();
+      }
+    };
+    proc.stdout?.on("data", onChunk);
+    proc.stderr?.on("data", onChunk);
+    proc.on("error", reject);
+    proc.on("exit", (code) => {
+      if (code === 0) {
+        resolve();
+      } else {
+        reject(new Error(`NeoForge installer failed (exit=${code}). Last logs:
+${logs.slice(-25).join("\n")}`));
+      }
+    });
+  });
+}
+async function provisionNeoForge(paths, java, mcVersion = DEFAULT_MC_VERSION, preferredVersion) {
+  const nfCacheDir = path7.join(paths.neoforgeDir, mcVersion);
+  await fsp6.mkdir(nfCacheDir, { recursive: true });
+  const latestMetaPath = path7.join(nfCacheDir, "latest.json");
+  let neoForgeVersion = preferredVersion;
+  if (!neoForgeVersion) {
+    try {
+      const cached = JSON.parse(await fsp6.readFile(latestMetaPath, "utf8"));
+      const expectedProfile = path7.join(paths.versionsDir, `neoforge-${cached.version}`, `neoforge-${cached.version}.json`);
+      if (fs3.existsSync(expectedProfile)) {
+        neoForgeVersion = cached.version;
+      }
+    } catch {
+    }
+  }
+  if (!neoForgeVersion) {
+    neoForgeVersion = await fetchLatestNeoForgeVersion(mcVersion);
+  }
+  const profileId = `neoforge-${neoForgeVersion}`;
+  const profilePath = path7.join(paths.versionsDir, profileId, `${profileId}.json`);
+  if (!fs3.existsSync(profilePath)) {
+    const installerJar = path7.join(nfCacheDir, `neoforge-${neoForgeVersion}-installer.jar`);
+    const installerUrl = `${NEOFORGE_MAVEN_BASE}/net/neoforged/neoforge/${neoForgeVersion}/neoforge-${neoForgeVersion}-installer.jar`;
+    await downloadFile({ url: installerUrl, dest: installerJar });
+    await fsp6.mkdir(paths.minecraftDir, { recursive: true });
+    const launcherProfilesPath = path7.join(paths.minecraftDir, "launcher_profiles.json");
+    if (!fs3.existsSync(launcherProfilesPath)) {
+      await fsp6.writeFile(launcherProfilesPath, JSON.stringify({ profiles: {} }, null, 2), "utf8");
+    }
+    await runInstaller(java.executable, installerJar, paths.minecraftDir, nfCacheDir);
+    if (!fs3.existsSync(profilePath)) {
+      throw new Error(`NeoForge installer completed but ${profilePath} was not created`);
+    }
+  }
+  await fsp6.writeFile(latestMetaPath, JSON.stringify({ version: neoForgeVersion, profileId }, null, 2), "utf8");
+  const profile = JSON.parse(await fsp6.readFile(profilePath, "utf8"));
+  const libraryJars = [];
+  for (const lib of profile.libraries) {
+    if (!evaluateRules(lib.rules))
+      continue;
+    const relPath = lib.downloads?.artifact?.path ?? mavenCoordToPath(lib.name);
+    const dest = path7.join(paths.librariesDir, ...relPath.split("/"));
+    if (!fs3.existsSync(dest) && lib.downloads?.artifact?.url) {
+      await downloadFile({
+        url: lib.downloads.artifact.url,
+        dest,
+        sha1: lib.downloads.artifact.sha1
+      });
+    }
+    if (fs3.existsSync(dest)) {
+      libraryJars.push(dest);
+    }
+  }
+  const vars = {
+    library_directory: paths.librariesDir,
+    classpath_separator: path7.delimiter,
+    version_name: profile.id
+  };
+  const jvmArgs = resolveNeoForgeArgs(profile.arguments?.jvm, vars);
+  const gameArgs = resolveNeoForgeArgs(profile.arguments?.game, vars);
+  return {
+    mcVersion,
+    neoForgeVersion,
+    profile,
+    libraryJars,
+    jvmArgs,
+    gameArgs
+  };
+}
+
+// packages/runtime/dist/paper.js
+import fsp7 from "node:fs/promises";
+import path8 from "node:path";
+var PAPER_FILL_V3 = "https://fill.papermc.io/v3";
+async function provisionPaperServer(paths, mcVersion = DEFAULT_MC_VERSION, options) {
+  const dir = path8.join(paths.paperDir, mcVersion);
+  const metaPath = path8.join(dir, "latest.json");
+  if (!options?.forceRefresh) {
+    try {
+      const cached = JSON.parse(await fsp7.readFile(metaPath, "utf8"));
+      await fsp7.access(cached.jarPath);
+      return cached;
+    } catch {
+    }
+  }
+  const builds = await fetchJson(`${PAPER_FILL_V3}/projects/paper/versions/${encodeURIComponent(mcVersion)}/builds`);
+  const chosen = builds.find((b) => b.channel === "STABLE" && b.downloads["server:default"]) ?? builds.find((b) => b.downloads["server:default"]);
+  if (!chosen || !chosen.downloads["server:default"]) {
+    throw new Error(`No downloadable Paper build found for Minecraft ${mcVersion}`);
+  }
+  const dl = chosen.downloads["server:default"];
+  const jarPath = path8.join(dir, dl.name);
+  await downloadFile({
+    url: dl.url,
+    dest: jarPath,
+    sha256: dl.checksums?.sha256
+  });
+  const result = {
+    mcVersion,
+    build: chosen.id,
+    jarPath,
+    sha256: dl.checksums?.sha256
+  };
+  await fsp7.mkdir(dir, { recursive: true });
+  await fsp7.writeFile(metaPath, JSON.stringify(result, null, 2), "utf8");
+  return result;
+}
+
+// packages/runtime/dist/lens-rpc.js
+import crypto2 from "node:crypto";
+import { EventEmitter } from "node:events";
+import WebSocket from "ws";
+var LensRpcError = class extends Error {
+  code;
+  details;
+  constructor(code, message, details) {
+    super(`[${code}] ${message}`);
+    this.code = code;
+    this.details = details;
+    this.name = "LensRpcError";
+  }
+};
+var LensRpcClient = class extends EventEmitter {
+  url;
+  ws = null;
+  pending = /* @__PURE__ */ new Map();
+  constructor(url) {
+    super();
+    this.url = url;
+  }
+  get connected() {
+    return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+  }
+  async connect(timeoutMs = 15e3) {
+    if (this.connected)
+      return;
+    const deadline = Date.now() + timeoutMs;
+    let lastErr = null;
+    while (Date.now() < deadline) {
+      try {
+        await this.tryOpenOnce(Math.min(2e3, Math.max(250, deadline - Date.now())));
+        return;
+      } catch (err) {
+        lastErr = err instanceof Error ? err : new Error(String(err));
+        await new Promise((r) => setTimeout(r, 300));
+      }
+    }
+    throw new Error(`Failed to connect to Spyglass Lens at ${this.url}: ${lastErr?.message ?? "timeout"}`);
+  }
+  tryOpenOnce(timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(this.url);
+      const timer = setTimeout(() => {
+        ws.terminate();
+        reject(new Error("WebSocket connect timeout"));
+      }, timeoutMs);
+      ws.once("open", () => {
+        clearTimeout(timer);
+        this.ws = ws;
+        this.attachHandlers(ws);
+        resolve();
+      });
+      ws.once("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+  }
+  attachHandlers(ws) {
+    ws.on("message", (raw) => {
+      let json;
+      try {
+        json = JSON.parse(raw.toString("utf8"));
+      } catch {
+        return;
+      }
+      const evParsed = RpcEventSchema.safeParse(json);
+      if (evParsed.success) {
+        this.emit("event", evParsed.data);
+        this.emit(`event:${evParsed.data.event}`, evParsed.data);
+        return;
+      }
+      const resParsed = RpcResponseSchema.safeParse(json);
+      if (!resParsed.success)
+        return;
+      const msg = resParsed.data;
+      const call = this.pending.get(msg.id);
+      if (!call)
+        return;
+      this.pending.delete(msg.id);
+      clearTimeout(call.timer);
+      if (msg.ok) {
+        call.resolve(msg.result);
+      } else {
+        call.reject(new LensRpcError(msg.error.code, msg.error.message, msg.error.details));
+      }
+    });
+    ws.on("close", () => {
+      for (const [id, call] of this.pending) {
+        clearTimeout(call.timer);
+        call.reject(new Error("Lens WebSocket closed before response"));
+        this.pending.delete(id);
+      }
+      this.ws = null;
+      this.emit("close");
+    });
+  }
+  async call(method, params, timeoutMs = 3e4) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      throw new Error("LensRpcClient is not connected");
+    }
+    const spec = LensMethodMap[method];
+    const parsedParams = spec.params.parse(params);
+    const id = crypto2.randomUUID();
+    const rawResult = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`RPC "${method}" timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      this.ws.send(JSON.stringify({
+        id,
+        protocolVersion: PROTOCOL_VERSION,
+        method,
+        params: parsedParams
+      }), (err) => {
+        if (err) {
+          clearTimeout(timer);
+          this.pending.delete(id);
+          reject(err);
+        }
+      });
+    });
+    return spec.result.parse(rawResult);
+  }
+  waitForEvent(eventName, timeoutMs = 15e3, predicate) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.off(`event:${eventName}`, onEvent);
+        reject(new Error(`Timed out waiting for Lens event "${eventName}"`));
+      }, timeoutMs);
+      const onEvent = (ev) => {
+        if (!predicate || predicate(ev)) {
+          clearTimeout(timer);
+          this.off(`event:${eventName}`, onEvent);
+          resolve(ev);
+        }
+      };
+      this.on(`event:${eventName}`, onEvent);
+    });
+  }
+  close() {
+    if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+    }
+  }
+};
+
+// packages/runtime/dist/lens-jar.js
+import fs4 from "node:fs";
+import fsp8 from "node:fs/promises";
+import path9 from "node:path";
+import { fileURLToPath } from "node:url";
+function getCanonicalLensAssetName(loader, mcVersion = DEFAULT_MC_VERSION) {
+  return `spyglass-lens-${loader}-${mcVersion}.jar`;
+}
+function findNewestBuiltJar(libsDir, prefix) {
+  if (!fs4.existsSync(libsDir))
+    return null;
+  const entries = fs4.readdirSync(libsDir).filter((f) => f.startsWith(prefix) && f.endsWith(".jar") && !f.endsWith("-sources.jar") && !f.endsWith("-javadoc.jar") && !f.endsWith("-dev.jar")).map((f) => {
+    const full = path9.join(libsDir, f);
+    return { full, mtimeMs: fs4.statSync(full).mtimeMs };
+  }).sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return entries[0]?.full ?? null;
+}
+function findLocalLensJar(loader, mcVersion = DEFAULT_MC_VERSION) {
+  const here = path9.dirname(fileURLToPath(import.meta.url));
+  const isDefaultLine = mcVersion === DEFAULT_MC_VERSION || mcVersion.startsWith("26.");
+  const versionSuffix = isDefaultLine ? "" : `-${mcVersion}`;
+  const modDir = loader === "neoforge" ? `mods/lens-neoforge${versionSuffix}/build/libs` : `mods/lens${versionSuffix}/build/libs`;
+  const prefix = loader === "neoforge" ? `spyglass-lens-neoforge${versionSuffix}-` : `spyglass-lens${versionSuffix}-`;
+  const candidateDirs = [
+    path9.resolve(here, `../../../${modDir}`),
+    path9.resolve(here, `../../${modDir}`),
+    path9.resolve(here, `../${modDir}`),
+    path9.resolve(process.cwd(), modDir)
+  ];
+  const seen = /* @__PURE__ */ new Set();
+  for (const dir of candidateDirs) {
+    if (seen.has(dir))
+      continue;
+    seen.add(dir);
+    const found = findNewestBuiltJar(dir, prefix);
+    if (found)
+      return found;
+  }
+  return null;
+}
+function findCachedLensJar(paths, loader, mcVersion = DEFAULT_MC_VERSION, releaseTag) {
+  const assetName = getCanonicalLensAssetName(loader, mcVersion);
+  if (releaseTag && releaseTag !== "latest") {
+    const direct = path9.join(paths.lensDir, releaseTag, assetName);
+    if (fs4.existsSync(direct) && fs4.statSync(direct).size > 0) {
+      return { jarPath: direct, releaseTag };
+    }
+    return null;
+  }
+  const pointerPath = path9.join(paths.lensDir, "latest.json");
+  if (fs4.existsSync(pointerPath)) {
+    try {
+      const pointer = JSON.parse(fs4.readFileSync(pointerPath, "utf8"));
+      const rec = pointer.assets?.[assetName];
+      if (rec?.path && fs4.existsSync(rec.path) && fs4.statSync(rec.path).size > 0) {
+        return { jarPath: rec.path, releaseTag: pointer.tag, sha256: rec.sha256 };
+      }
+    } catch {
+    }
+  }
+  if (fs4.existsSync(paths.lensDir)) {
+    const subdirs = fs4.readdirSync(paths.lensDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort().reverse();
+    for (const dir of subdirs) {
+      const candidate = path9.join(paths.lensDir, dir, assetName);
+      if (fs4.existsSync(candidate) && fs4.statSync(candidate).size > 0) {
+        return { jarPath: candidate, releaseTag: dir };
+      }
+    }
+  }
+  return null;
+}
+async function ensureLensJar(paths, loader = "fabric", mcVersion = DEFAULT_MC_VERSION, options) {
+  const assetName = getCanonicalLensAssetName(loader, mcVersion);
+  if (options?.overridePath) {
+    const resolved = path9.resolve(options.overridePath);
+    await fsp8.access(resolved);
+    return { jarPath: resolved, source: "override", assetName };
+  }
+  const envKey = loader === "neoforge" ? "SPYGLASS_NEOFORGE_LENS_JAR" : "SPYGLASS_LENS_JAR";
+  const envPath = process.env[envKey];
+  if (envPath && fs4.existsSync(envPath)) {
+    return { jarPath: path9.resolve(envPath), source: "env", assetName };
+  }
+  const preferRelease = Boolean(options?.preferRelease || process.env.SPYGLASS_PREFER_RELEASE === "1");
+  if (!preferRelease) {
+    const local = findLocalLensJar(loader, mcVersion);
+    if (local) {
+      return { jarPath: local, source: "local_build", assetName };
+    }
+  }
+  const repo = options?.releaseRepo ?? process.env.SPYGLASS_RELEASE_REPO ?? SPYGLASS_GITHUB_REPO;
+  const requestedTag = options?.releaseTag ?? process.env.SPYGLASS_LENS_TAG ?? "latest";
+  if (!options?.forceRefresh) {
+    const cached = findCachedLensJar(paths, loader, mcVersion, requestedTag);
+    if (cached && await verifyFile(cached.jarPath, { sha256: cached.sha256 })) {
+      return {
+        jarPath: cached.jarPath,
+        source: "release_cache",
+        assetName,
+        releaseTag: cached.releaseTag
+      };
+    }
+  }
+  const apiUrl = requestedTag === "latest" ? `https://api.github.com/repos/${repo}/releases/latest` : `https://api.github.com/repos/${repo}/releases/tags/${encodeURIComponent(requestedTag)}`;
+  let release;
+  try {
+    release = await fetchJson(apiUrl, 2e4);
+  } catch (err) {
+    const isDefaultLine = mcVersion === DEFAULT_MC_VERSION || mcVersion.startsWith("26.");
+    const versionSuffix = isDefaultLine ? "" : `-${mcVersion}`;
+    const modProject = loader === "neoforge" ? `mods/lens-neoforge${versionSuffix}` : `mods/lens${versionSuffix}`;
+    throw new Error(`Could not find local ${assetName} and failed to fetch GitHub Release from ${apiUrl}: ${err instanceof Error ? err.message : String(err)}. Build locally with "./${modProject}/gradlew -p ${modProject} build" or set ${envKey}.`);
+  }
+  const jarAsset = release.assets.find((a) => a.name === assetName);
+  if (!jarAsset) {
+    throw new Error(`GitHub Release ${release.tag_name} (${repo}) does not contain asset "${assetName}". Available assets: ${release.assets.map((a) => a.name).join(", ") || "none"}.`);
+  }
+  let expectedSha256;
+  const manifestAsset = release.assets.find((a) => a.name === "lens-manifest.json");
+  if (manifestAsset) {
+    try {
+      const manifest = await fetchJson(manifestAsset.browser_download_url, 15e3);
+      expectedSha256 = manifest.assets?.[assetName]?.sha256;
+    } catch {
+    }
+  }
+  const dest = path9.join(paths.lensDir, release.tag_name, assetName);
+  const dl = await downloadFile({
+    url: jarAsset.browser_download_url,
+    dest,
+    sha256: expectedSha256
+  });
+  const pointerPath = path9.join(paths.lensDir, "latest.json");
+  let pointer = {
+    tag: release.tag_name,
+    repo,
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    assets: {}
+  };
+  if (fs4.existsSync(pointerPath)) {
+    try {
+      const existing = JSON.parse(fs4.readFileSync(pointerPath, "utf8"));
+      if (existing.tag === release.tag_name) {
+        pointer = existing;
+      }
+    } catch {
+    }
+  }
+  pointer.assets[assetName] = { path: dest, sha256: expectedSha256 };
+  pointer.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+  await fsp8.mkdir(path9.dirname(pointerPath), { recursive: true });
+  await fsp8.writeFile(pointerPath, JSON.stringify(pointer, null, 2), "utf8");
+  return {
+    jarPath: dest,
+    source: dl.cached ? "release_cache" : "release_download",
+    assetName,
+    releaseTag: release.tag_name
+  };
+}
+
+// packages/runtime/dist/client-launcher.js
+import { spawn as spawn2 } from "node:child_process";
+import crypto3 from "node:crypto";
+import fsp9 from "node:fs/promises";
+import net from "node:net";
+import path10 from "node:path";
+function offlinePlayerUuid(username) {
+  const hash = crypto3.createHash("md5").update(`OfflinePlayer:${username}`, "utf8").digest();
+  hash[6] = hash[6] & 15 | 48;
+  hash[8] = hash[8] & 63 | 128;
+  const hex = hash.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+async function findFreePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      if (!addr || typeof addr === "string") {
+        server.close();
+        reject(new Error("Failed to allocate port"));
+        return;
+      }
+      const { port } = addr;
+      server.close(() => resolve(port));
+    });
+  });
+}
+function libraryArtifactKey(jarPath, librariesDir) {
+  const rel = path10.relative(librariesDir, jarPath).replaceAll("\\", "/");
+  if (rel.startsWith(".."))
+    return null;
+  const parts = rel.split("/");
+  if (parts.length < 4)
+    return null;
+  const file = parts[parts.length - 1];
+  const version = parts[parts.length - 2];
+  const artifact = parts[parts.length - 3];
+  const group = parts.slice(0, -3).join(".");
+  const classifierMatch = file.replace(/\.jar$/, "").slice(`${artifact}-${version}`.length);
+  return `${group}:${artifact}${classifierMatch}`;
+}
+function mergeClasspath(librariesDir, loaderLibs, vanillaLibs, clientJar) {
+  const seen = /* @__PURE__ */ new Set();
+  const result = [];
+  for (const jar of [...loaderLibs, ...vanillaLibs]) {
+    const key = libraryArtifactKey(jar, librariesDir) ?? jar;
+    if (seen.has(key))
+      continue;
+    seen.add(key);
+    result.push(jar);
+  }
+  if (clientJar) {
+    result.push(clientJar);
+  }
+  return result;
+}
+function patchOptionsTxtResourcePacks(content, packNames) {
+  const entries = ["vanilla", ...packNames.map((n) => `file/${n}`)];
+  const line = `resourcePacks:${JSON.stringify(entries)}`;
+  const lines = content.split(/\r?\n/);
+  let replaced = false;
+  const out = lines.map((l) => {
+    if (l.startsWith("resourcePacks:")) {
+      replaced = true;
+      return line;
+    }
+    return l;
+  });
+  if (!replaced) {
+    if (out.length > 0 && out[out.length - 1] === "") {
+      out.splice(out.length - 1, 0, line);
+    } else {
+      out.push(line);
+    }
+  }
+  return out.join("\n").replace(/\n*$/, "\n");
+}
+function buildIrisProperties(shaderPackName) {
+  if (shaderPackName) {
+    return [
+      `shaderPack=${shaderPackName}`,
+      `enableShaders=true`,
+      `disableUpdateMessage=true`
+    ].join("\n") + "\n";
+  }
+  return [
+    `shaderPack=`,
+    `enableShaders=false`,
+    `disableUpdateMessage=true`
+  ].join("\n") + "\n";
+}
+async function syncFileOrDir(src, dest) {
+  const srcStat = await fsp9.stat(src);
+  if (srcStat.isDirectory()) {
+    await fsp9.rm(dest, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    await fsp9.cp(src, dest, { recursive: true, force: true });
+    return;
+  }
+  let needsCopy = true;
+  try {
+    const destStat = await fsp9.stat(dest);
+    if (!destStat.isDirectory() && srcStat.size === destStat.size && destStat.mtimeMs >= srcStat.mtimeMs) {
+      needsCopy = false;
+    }
+  } catch {
+    needsCopy = true;
+  }
+  if (needsCopy) {
+    await fsp9.copyFile(src, dest);
+  }
+}
+var DEFAULT_OPTIONS_TXT = [
+  "pauseOnLostFocus:false",
+  "tutorialStep:none",
+  "soundCategory_master:0.0",
+  "narrator:0",
+  "renderDistance:8",
+  "simulationDistance:6",
+  "maxFps:120",
+  "enableVsync:false",
+  'renderClouds:"false"',
+  "onboardAccessibility:false",
+  "skipMultiplayerWarning:true",
+  "joinedFirstServer:true"
+].join("\n") + "\n";
+var ManagedMinecraftClient = class _ManagedMinecraftClient {
+  opts;
+  rpcPort;
+  rpc;
+  gameDir;
+  loader;
+  proc = null;
+  logs = [];
+  errors = [];
+  constructor(opts, loader, rpcPort, gameDir) {
+    this.opts = opts;
+    this.loader = loader;
+    this.rpcPort = rpcPort;
+    this.gameDir = gameDir;
+    this.rpc = new LensRpcClient(`ws://127.0.0.1:${rpcPort}`);
+  }
+  static async create(opts) {
+    const loader = opts.loader ?? (opts.neoforge && !opts.fabric ? "neoforge" : "fabric");
+    if (loader === "fabric" && !opts.fabric) {
+      throw new Error("ManagedMinecraftClient: 'fabric' runtime must be provided when loader='fabric'");
+    }
+    if (loader === "neoforge" && !opts.neoforge) {
+      throw new Error("ManagedMinecraftClient: 'neoforge' runtime must be provided when loader='neoforge'");
+    }
+    const rpcPort = opts.rpcPort ?? await findFreePort();
+    const instanceName = opts.instanceName ?? `verify-${loader}-${opts.minecraft.version}`;
+    const gameDir = path10.join(opts.paths.instancesDir, instanceName);
+    return new _ManagedMinecraftClient(opts, loader, rpcPort, gameDir);
+  }
+  get recentLogs() {
+    return [...this.logs];
+  }
+  get capturedErrors() {
+    return [...this.errors];
+  }
+  get running() {
+    return this.proc !== null && this.proc.exitCode === null;
+  }
+  async prepareInstance() {
+    const modsDir = path10.join(this.gameDir, "mods");
+    await fsp9.mkdir(modsDir, { recursive: true });
+    const modSources = [];
+    if (this.loader === "fabric" && this.opts.fabric) {
+      modSources.push(this.opts.fabric.fabricApiJar);
+    }
+    modSources.push(this.opts.lensModJar, ...this.opts.extraModJars ?? []);
+    const desiredNames = new Set(modSources.map((s) => path10.basename(s)));
+    for (const entry of await fsp9.readdir(modsDir)) {
+      if (entry.endsWith(".jar") && !desiredNames.has(entry)) {
+        await fsp9.rm(path10.join(modsDir, entry), { force: true, maxRetries: 20, retryDelay: 250 });
+      }
+    }
+    for (const src of modSources) {
+      const dest = path10.join(modsDir, path10.basename(src));
+      let needsCopy = true;
+      try {
+        const [srcStat, destStat] = await Promise.all([fsp9.stat(src), fsp9.stat(dest)]);
+        if (srcStat.size === destStat.size && destStat.mtimeMs >= srcStat.mtimeMs) {
+          needsCopy = false;
+        }
+      } catch {
+        needsCopy = true;
+      }
+      if (needsCopy) {
+        await fsp9.copyFile(src, dest);
+      }
+    }
+    const optionsPath = path10.join(this.gameDir, "options.txt");
+    let optionsContent;
+    try {
+      optionsContent = await fsp9.readFile(optionsPath, "utf8");
+    } catch {
+      optionsContent = DEFAULT_OPTIONS_TXT;
+    }
+    const mountedPackNames = [];
+    if (this.opts.resourcePacks && this.opts.resourcePacks.length > 0) {
+      const rpDir = path10.join(this.gameDir, "resourcepacks");
+      await fsp9.mkdir(rpDir, { recursive: true });
+      for (const rp of this.opts.resourcePacks) {
+        const name = path10.basename(rp);
+        await syncFileOrDir(rp, path10.join(rpDir, name));
+        mountedPackNames.push(name);
+      }
+    }
+    const updatedOptions = patchOptionsTxtResourcePacks(optionsContent, mountedPackNames);
+    await fsp9.writeFile(optionsPath, updatedOptions, "utf8");
+    const irisConfigPath = path10.join(this.gameDir, "config", "iris.properties");
+    if (this.opts.shaderPack) {
+      const spDir = path10.join(this.gameDir, "shaderpacks");
+      await fsp9.mkdir(spDir, { recursive: true });
+      const spName = path10.basename(this.opts.shaderPack);
+      await syncFileOrDir(this.opts.shaderPack, path10.join(spDir, spName));
+      await fsp9.mkdir(path10.dirname(irisConfigPath), { recursive: true });
+      await fsp9.writeFile(irisConfigPath, buildIrisProperties(spName), "utf8");
+    } else {
+      try {
+        await fsp9.access(irisConfigPath);
+        await fsp9.writeFile(irisConfigPath, buildIrisProperties(null), "utf8");
+      } catch {
+      }
+    }
+  }
+  async start(readyTimeoutMs = 6e4) {
+    if (this.running)
+      return;
+    await this.prepareInstance();
+    const { paths, java, minecraft, fabric, neoforge } = this.opts;
+    const username = this.opts.username ?? "SpyglassCam";
+    const uuid = offlinePlayerUuid(username);
+    const width = this.opts.width ?? 1280;
+    const height = this.opts.height ?? 720;
+    const mem = this.opts.memoryMb ?? 2048;
+    const nativesDir = minecraft.nativesDir;
+    const jvmArgs = [
+      `-Xms512M`,
+      `-Xmx${mem}M`,
+      `-Xss1M`,
+      `-XX:+UnlockDiagnosticVMOptions`,
+      `-XX:-UseBASE64Intrinsics`,
+      `-XX:StackShadowPages=32`,
+      `--enable-native-access=ALL-UNNAMED`,
+      `--add-exports`,
+      `java.base/jdk.internal.misc=ALL-UNNAMED`,
+      `-Djava.library.path=${path10.join(nativesDir, "java")}`,
+      `-Djna.tmpdir=${path10.join(nativesDir, "jna")}`,
+      `-Dorg.lwjgl.system.SharedLibraryExtractPath=${path10.join(nativesDir, "lwjgl")}`,
+      `-Dio.netty.native.workdir=${path10.join(nativesDir, "netty")}`,
+      `-Dminecraft.launcher.brand=Spyglass`,
+      `-Dminecraft.launcher.version=0.2.0`,
+      `-Dspyglass.rpc.port=${this.rpcPort}`,
+      `-Dspyglass.background=${this.opts.background !== false ? "true" : "false"}`
+    ];
+    if (process.platform === "darwin") {
+      jvmArgs.unshift("-XstartOnFirstThread");
+    }
+    let classpath;
+    let mainClass;
+    let versionId;
+    let extraGameArgs = [];
+    if (this.loader === "neoforge" && neoforge) {
+      jvmArgs.push(...neoforge.jvmArgs);
+      classpath = mergeClasspath(paths.librariesDir, neoforge.libraryJars, minecraft.libraryJars);
+      mainClass = neoforge.profile.mainClass;
+      versionId = neoforge.profile.id;
+      extraGameArgs = [...neoforge.gameArgs];
+    } else if (fabric) {
+      jvmArgs.push(`-DFabricMcEmu= net.minecraft.client.main.Main `);
+      classpath = mergeClasspath(paths.librariesDir, fabric.libraryJars, minecraft.libraryJars, minecraft.clientJar);
+      mainClass = fabric.profile.mainClass;
+      versionId = fabric.profile.id;
+    } else {
+      throw new Error(`Missing runtime profile for loader "${this.loader}"`);
+    }
+    const gameArgs = [
+      "--username",
+      username,
+      "--version",
+      versionId,
+      "--gameDir",
+      this.gameDir,
+      "--assetsDir",
+      minecraft.assetsDir,
+      "--assetIndex",
+      minecraft.assetIndexId,
+      "--uuid",
+      uuid,
+      "--accessToken",
+      "0",
+      "--userType",
+      "legacy",
+      "--versionType",
+      "Spyglass",
+      "--width",
+      String(width),
+      "--height",
+      String(height),
+      ...extraGameArgs
+    ];
+    if (this.opts.quickPlayServer) {
+      gameArgs.push("--quickPlayMultiplayer", this.opts.quickPlayServer);
+    }
+    const fullArgs = [
+      ...jvmArgs,
+      "-cp",
+      classpath.join(path10.delimiter),
+      mainClass,
+      ...gameArgs
+    ];
+    const proc = spawn2(java.executable, fullArgs, {
+      cwd: this.gameDir,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: false
+    });
+    this.proc = proc;
+    const pushLog = (chunk, stream) => {
+      for (const line of chunk.toString("utf8").split(/\r?\n/)) {
+        if (!line)
+          continue;
+        this.logs.push(line);
+        if (this.logs.length > 500)
+          this.logs.shift();
+        if (/\[[^\]]*\/ERROR\]/.test(line) && !/Failed to fetch|Couldn't connect to Realms|Yggdrasil|authlib|sessionserver|Signature/i.test(line)) {
+          this.errors.push(line);
+          if (this.errors.length > 200)
+            this.errors.shift();
+        }
+        this.opts.onLog?.(line, stream);
+      }
+    };
+    proc.stdout?.on("data", (d) => pushLog(d, "stdout"));
+    proc.stderr?.on("data", (d) => pushLog(d, "stderr"));
+    const exitPromise = new Promise((_, reject) => {
+      proc.once("exit", (code, signal) => {
+        this.proc = null;
+        reject(new Error(`Minecraft client exited early (code=${code}, signal=${signal}). Last logs:
+${this.logs.slice(-20).join("\n")}`));
+      });
+    });
+    await Promise.race([this.rpc.connect(readyTimeoutMs), exitPromise]);
+    await Promise.race([this.rpc.call("ping", {}, 1e4), exitPromise]);
+  }
+  async stop() {
+    this.rpc.close();
+    if (!this.proc)
+      return;
+    const proc = this.proc;
+    this.proc = null;
+    proc.stdout?.destroy();
+    proc.stderr?.destroy();
+    proc.kill("SIGKILL");
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 3e3);
+      timer.unref();
+      proc.once("exit", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+};
+
+// packages/runtime/dist/showcase-mods.js
+import fsp10 from "node:fs/promises";
+import path11 from "node:path";
+var MODRINTH_API_BASE2 = "https://api.modrinth.com/v2";
+var SODIUM_PROJECT_ID = "AANobbMI";
+async function downloadModrinthVersion(slug, chosen, destDir) {
+  const file = chosen.files.find((f) => f.primary) ?? chosen.files[0];
+  const jarPath = path11.join(destDir, file.filename);
+  await downloadFile({ url: file.url, dest: jarPath, sha1: file.hashes?.sha1 });
+  const metaPath = path11.join(destDir, `${slug}.meta.json`);
+  await fsp10.writeFile(metaPath, JSON.stringify({ id: chosen.id, version: chosen.version_number, file: file.filename }, null, 2), "utf8");
+  return { jarPath, version: chosen.version_number, versionId: chosen.id };
+}
+async function readCachedMod(slug, destDir, expectedVersionId) {
+  const metaPath = path11.join(destDir, `${slug}.meta.json`);
+  try {
+    const cached = JSON.parse(await fsp10.readFile(metaPath, "utf8"));
+    if (expectedVersionId && cached.id !== expectedVersionId) {
+      return null;
+    }
+    const candidate = path11.join(destDir, cached.file);
+    await fsp10.access(candidate);
+    return { jarPath: candidate, version: cached.version, versionId: cached.id };
+  } catch {
+    return null;
+  }
+}
+async function fetchModrinthVersions(slug, mcVersion, loader) {
+  return fetchJson(`${MODRINTH_API_BASE2}/project/${slug}/version?game_versions=${encodeURIComponent(JSON.stringify([mcVersion]))}&loaders=${encodeURIComponent(JSON.stringify([loader]))}`);
+}
+async function provisionShowcaseMods(paths, mcVersion = DEFAULT_MC_VERSION, loader = "fabric") {
+  const destDir = path11.join(paths.modsCacheDir, `${mcVersion}-${loader}-showcase`);
+  await fsp10.mkdir(destDir, { recursive: true });
+  const warnings = [];
+  let irisJar = null;
+  let sodiumJar = null;
+  let pinnedSodiumVersionId;
+  try {
+    const irisVersions = await fetchModrinthVersions("iris", mcVersion, loader);
+    const chosenIris = irisVersions.find((v) => v.version_type === "release") ?? irisVersions[0];
+    if (chosenIris && chosenIris.files.length > 0) {
+      const sodiumDep = chosenIris.dependencies?.find((d) => d.dependency_type === "required" && d.project_id === SODIUM_PROJECT_ID && typeof d.version_id === "string" && d.version_id.length > 0);
+      pinnedSodiumVersionId = sodiumDep?.version_id ?? void 0;
+      const cachedIris = await readCachedMod("iris", destDir, chosenIris.id);
+      if (cachedIris) {
+        irisJar = cachedIris.jarPath;
+      } else {
+        irisJar = (await downloadModrinthVersion("iris", chosenIris, destDir)).jarPath;
+      }
+    } else {
+      warnings.push(`Iris not found on Modrinth for MC ${mcVersion} (${loader})`);
+    }
+  } catch (err) {
+    warnings.push(`Failed to fetch Iris: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  try {
+    const cachedSodium = await readCachedMod("sodium", destDir, pinnedSodiumVersionId);
+    if (cachedSodium) {
+      sodiumJar = cachedSodium.jarPath;
+    } else if (pinnedSodiumVersionId) {
+      const pinned = await fetchJson(`${MODRINTH_API_BASE2}/version/${encodeURIComponent(pinnedSodiumVersionId)}`);
+      if (pinned && pinned.files.length > 0) {
+        sodiumJar = (await downloadModrinthVersion("sodium", pinned, destDir)).jarPath;
+      }
+    } else {
+      const sodiumVersions = await fetchModrinthVersions("sodium", mcVersion, loader);
+      const chosenSodium = sodiumVersions.find((v) => v.version_type === "release") ?? sodiumVersions[0];
+      if (chosenSodium && chosenSodium.files.length > 0) {
+        sodiumJar = (await downloadModrinthVersion("sodium", chosenSodium, destDir)).jarPath;
+      } else {
+        warnings.push(`Sodium not found on Modrinth for MC ${mcVersion} (${loader})`);
+      }
+    }
+  } catch (err) {
+    warnings.push(`Failed to fetch Sodium: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return { mcVersion, sodiumJar, irisJar, warnings };
+}
+async function resolveShaderPack(paths, spec, mcVersion = DEFAULT_MC_VERSION, baseDir = process.cwd()) {
+  if (spec.startsWith("modrinth:")) {
+    const slug = spec.slice("modrinth:".length).trim();
+    if (!slug) {
+      throw new Error(`Invalid shaderPack specifier: "${spec}"`);
+    }
+    const cacheDir = path11.join(paths.modsCacheDir, "shaderpacks");
+    await fsp10.mkdir(cacheDir, { recursive: true });
+    const metaPath = path11.join(cacheDir, `${slug}.meta.json`);
+    try {
+      const cached = JSON.parse(await fsp10.readFile(metaPath, "utf8"));
+      const candidate = path11.join(cacheDir, cached.file);
+      await fsp10.access(candidate);
+      return { name: cached.file, path: candidate, source: "modrinth" };
+    } catch {
+    }
+    const versions = await fetchJson(`${MODRINTH_API_BASE2}/project/${encodeURIComponent(slug)}/version?loaders=${encodeURIComponent(JSON.stringify(["iris"]))}`);
+    const chosen = versions.find((v) => v.game_versions?.includes(mcVersion) && v.version_type === "release") ?? versions.find((v) => v.version_type === "release") ?? versions[0];
+    if (!chosen || chosen.files.length === 0) {
+      throw new Error(`No Iris shaderpack found on Modrinth for slug "${slug}"`);
+    }
+    const file = chosen.files.find((f) => f.primary) ?? chosen.files[0];
+    const dest = path11.join(cacheDir, file.filename);
+    await downloadFile({ url: file.url, dest, sha1: file.hashes?.sha1 });
+    await fsp10.writeFile(metaPath, JSON.stringify({ id: chosen.id, version: chosen.version_number, file: file.filename }, null, 2), "utf8");
+    return { name: file.filename, path: dest, source: "modrinth" };
+  }
+  const resolved = path11.isAbsolute(spec) ? spec : path11.resolve(baseDir, spec);
+  await fsp10.access(resolved);
+  return { name: path11.basename(resolved), path: resolved, source: "local" };
+}
+
+// packages/runtime/dist/doctor.js
+import fs5 from "node:fs";
+import path12 from "node:path";
+async function runDoctor(options) {
+  const mcVersion = options?.mcVersion ?? DEFAULT_MC_VERSION;
+  const javaRange = getJavaVersionRange(mcVersion);
+  const paths = getSpyglassPaths(options?.cacheRoot);
+  const java = await findJavaRuntime(paths, javaRange.minMajor, javaRange.maxMajor);
+  const mcJar = path12.join(paths.versionsDir, mcVersion, `${mcVersion}.jar`);
+  const fabricMeta = path12.join(paths.modsCacheDir, mcVersion, "fabric-api.meta.json");
+  const neoforgeMeta = path12.join(paths.neoforgeDir, mcVersion, "latest.json");
+  const paperMeta = path12.join(paths.paperDir, mcVersion, "latest.json");
+  const issues = [];
+  if (!java) {
+    const label = javaRange.maxMajor ? `Java ${javaRange.minMajor}\u2013${javaRange.maxMajor}` : `Java ${javaRange.minMajor}+`;
+    issues.push(`${label} not found (required for Minecraft ${mcVersion} \u2014 run 'spyglass doctor --mc ${mcVersion} --provision' to auto-install Temurin ${javaRange.preferredMajor})`);
+  }
+  const fabricLensLocal = findLocalLensJar("fabric", mcVersion);
+  const fabricLensCached = findCachedLensJar(paths, "fabric", mcVersion);
+  const neoforgeLensLocal = findLocalLensJar("neoforge", mcVersion);
+  const neoforgeLensCached = findCachedLensJar(paths, "neoforge", mcVersion);
+  return {
+    platform: process.platform,
+    arch: process.arch,
+    nodeVersion: process.version,
+    cacheRoot: paths.root,
+    mcVersion,
+    java,
+    cached: {
+      minecraftClientJar: fs5.existsSync(mcJar),
+      fabricApi: fs5.existsSync(fabricMeta),
+      neoforge: fs5.existsSync(neoforgeMeta),
+      paperServerJar: fs5.existsSync(paperMeta),
+      fabricLens: fabricLensLocal ? "local" : fabricLensCached ? `release:${fabricLensCached.releaseTag ?? "cached"}` : null,
+      neoforgeLens: neoforgeLensLocal ? "local" : neoforgeLensCached ? `release:${neoforgeLensCached.releaseTag ?? "cached"}` : null
+    },
+    ok: issues.length === 0,
+    issues
+  };
+}
+async function provisionForLoader(loader, options) {
+  const mcVersion = options?.mcVersion ?? DEFAULT_MC_VERSION;
+  const javaRange = getJavaVersionRange(mcVersion);
+  const paths = getSpyglassPaths(options?.cacheRoot);
+  const java = await ensureJavaRuntime(paths, javaRange.minMajor, javaRange.maxMajor, javaRange.preferredMajor);
+  const mcPromise = provisionMinecraftClient(paths, mcVersion, options?.onProgress, {
+    skipAssets: options?.skipAssets
+  });
+  if (loader === "paper") {
+    const [minecraft2, fabric, paper] = await Promise.all([
+      mcPromise,
+      provisionFabric(paths, mcVersion),
+      provisionPaperServer(paths, mcVersion)
+    ]);
+    return { loader, paths, java, minecraft: minecraft2, fabric, paper };
+  }
+  if (loader === "fabric") {
+    const [minecraft2, fabric] = await Promise.all([mcPromise, provisionFabric(paths, mcVersion)]);
+    return { loader, paths, java, minecraft: minecraft2, fabric };
+  }
+  const minecraft = await mcPromise;
+  const neoforge = await provisionNeoForge(paths, java, mcVersion);
+  return { loader, paths, java, minecraft, neoforge };
+}
+async function provisionAll(options) {
+  const mcVersion = options?.mcVersion ?? DEFAULT_MC_VERSION;
+  const javaRange = getJavaVersionRange(mcVersion);
+  const paths = getSpyglassPaths(options?.cacheRoot);
+  const java = await ensureJavaRuntime(paths, javaRange.minMajor, javaRange.maxMajor, javaRange.preferredMajor);
+  const [minecraft, fabric, paper] = await Promise.all([
+    provisionMinecraftClient(paths, mcVersion, options?.onProgress, {
+      skipAssets: options?.skipAssets
+    }),
+    provisionFabric(paths, mcVersion),
+    provisionPaperServer(paths, mcVersion)
+  ]);
+  const neoforge = options?.includeNeoForge ? await provisionNeoForge(paths, java, mcVersion) : void 0;
+  return { paths, java, minecraft, fabric, neoforge, paper };
+}
+
+// packages/server/dist/log-parser.js
+var DONE_RE = /Done\s+\(([0-9.]+)s\)!\s+For help,\s+type\s+"help"/i;
+var LEVEL_RE = /\[[^\]]*\/(INFO|WARN|ERROR)\]/i;
+var JOIN_RE = /:\s+([A-Za-z0-9_]{1,16})\s+joined the game\b/;
+var LEFT_RE = /:\s+([A-Za-z0-9_]{1,16})\s+left the game\b/;
+var EXCEPTION_RE = /(^\s*at\s+[\w.$]+\(|^\s*Caused by:|Exception:|Error:|Could not pass event|Error occurred while enabling)/;
+function parseServerLogLine(raw) {
+  const doneMatch = raw.match(DONE_RE);
+  const levelMatch = raw.match(LEVEL_RE);
+  const joinMatch = raw.match(JOIN_RE);
+  const leftMatch = raw.match(LEFT_RE);
+  const level = levelMatch?.[1]?.toUpperCase() ?? "UNKNOWN";
+  return {
+    raw,
+    level,
+    isReady: Boolean(doneMatch),
+    readySeconds: doneMatch ? Number.parseFloat(doneMatch[1]) : void 0,
+    isExceptionLine: level === "ERROR" || EXCEPTION_RE.test(raw),
+    playerJoined: joinMatch?.[1],
+    playerLeft: leftMatch?.[1]
+  };
+}
+
+// packages/server/dist/paper-server.js
+import { spawn as spawn3 } from "node:child_process";
+import { EventEmitter as EventEmitter2 } from "node:events";
+import fsp11 from "node:fs/promises";
+import path13 from "node:path";
+var ManagedPaperServer = class _ManagedPaperServer extends EventEmitter2 {
+  opts;
+  port;
+  workDir;
+  proc = null;
+  logs = [];
+  errors = [];
+  ready = false;
+  pluginJars;
+  constructor(opts, port) {
+    super();
+    this.opts = opts;
+    this.port = port;
+    this.workDir = path13.resolve(opts.workDir);
+    this.pluginJars = [...opts.pluginJars ?? []];
+  }
+  static async create(opts) {
+    const port = opts.port ?? await findFreePort();
+    return new _ManagedPaperServer(opts, port);
+  }
+  get running() {
+    return this.proc !== null && this.proc.exitCode === null;
+  }
+  get isReady() {
+    return this.ready && this.running;
+  }
+  get address() {
+    return `127.0.0.1:${this.port}`;
+  }
+  get recentLogs() {
+    return [...this.logs];
+  }
+  get capturedErrors() {
+    return [...this.errors];
+  }
+  clearCapturedErrors() {
+    this.errors.length = 0;
+  }
+  async prepareWorkspace() {
+    await fsp11.mkdir(this.workDir, { recursive: true });
+    await fsp11.writeFile(path13.join(this.workDir, "eula.txt"), "eula=true\n", "utf8");
+    const serverProps = [
+      "online-mode=false",
+      "enforce-secure-profile=false",
+      "white-list=false",
+      "enforce-whitelist=false",
+      `server-port=${this.port}`,
+      "server-ip=127.0.0.1",
+      "level-name=world",
+      "level-type=minecraft\\:flat",
+      'generator-settings={"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:smooth_stone","height":3}],"biome":"minecraft:plains"}',
+      "allow-nether=false",
+      "spawn-protection=0",
+      "spawn-monsters=false",
+      "spawn-animals=false",
+      "spawn-npcs=false",
+      "view-distance=6",
+      "simulation-distance=4",
+      "gamemode=creative",
+      "difficulty=peaceful",
+      "enable-command-block=true",
+      "max-players=10",
+      "motd=Spyglass Local Paper Server"
+    ].join("\n") + "\n";
+    await fsp11.writeFile(path13.join(this.workDir, "server.properties"), serverProps, "utf8");
+    const bukkitYml = [
+      "settings:",
+      "  allow-end: false",
+      "spawn-limits:",
+      "  monsters: 0",
+      "  animals: 0",
+      "  water-animals: 0",
+      "  water-ambient: 0",
+      "  water-underground-creature: 0",
+      "  axolotls: 0",
+      "  ambient: 0"
+    ].join("\n") + "\n";
+    await fsp11.writeFile(path13.join(this.workDir, "bukkit.yml"), bukkitYml, "utf8");
+    if (this.opts.resetWorld) {
+      await fsp11.rm(path13.join(this.workDir, "world"), { recursive: true, force: true });
+    }
+    const pluginsDir = path13.join(this.workDir, "plugins");
+    await fsp11.mkdir(pluginsDir, { recursive: true });
+    for (const entry of await fsp11.readdir(pluginsDir)) {
+      if (entry.endsWith(".jar")) {
+        await fsp11.rm(path13.join(pluginsDir, entry), { force: true });
+      }
+    }
+    for (const jar of this.pluginJars) {
+      await fsp11.copyFile(jar, path13.join(pluginsDir, path13.basename(jar)));
+    }
+  }
+  async start(timeoutMs = 9e4) {
+    if (this.running) {
+      return {};
+    }
+    await this.prepareWorkspace();
+    this.ready = false;
+    this.errors.length = 0;
+    const mem = this.opts.memoryMb ?? 1536;
+    const args = [
+      `-Xms512M`,
+      `-Xmx${mem}M`,
+      "-Dcom.mojang.eula.agree=true",
+      "-jar",
+      this.opts.paperJar,
+      "--nogui"
+    ];
+    const proc = spawn3(this.opts.java.executable, args, {
+      cwd: this.workDir,
+      stdio: ["pipe", "pipe", "pipe"]
+    });
+    this.proc = proc;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`Paper server did not become ready within ${timeoutMs}ms. Last logs:
+${this.logs.slice(-25).join("\n")}`));
+      }, timeoutMs);
+      const handleChunk = (chunk) => {
+        for (const raw of chunk.toString("utf8").split(/\r?\n/)) {
+          if (!raw)
+            continue;
+          this.logs.push(raw);
+          if (this.logs.length > 1e3)
+            this.logs.shift();
+          this.opts.onLog?.(raw);
+          const parsed = parseServerLogLine(raw);
+          this.emit("log", parsed);
+          if (parsed.isExceptionLine) {
+            this.errors.push(raw);
+            this.emit("errorLine", raw);
+          }
+          if (parsed.playerJoined) {
+            this.emit("playerJoin", parsed.playerJoined);
+          }
+          if (parsed.playerLeft) {
+            this.emit("playerLeave", parsed.playerLeft);
+          }
+          if (parsed.isReady && !this.ready) {
+            this.ready = true;
+            clearTimeout(timer);
+            resolve({ startupSeconds: parsed.readySeconds });
+          }
+        }
+      };
+      proc.stdout?.on("data", handleChunk);
+      proc.stderr?.on("data", handleChunk);
+      proc.once("exit", (code, signal) => {
+        this.proc = null;
+        const wasReady = this.ready;
+        this.ready = false;
+        this.emit("exit", code, signal);
+        if (!wasReady) {
+          clearTimeout(timer);
+          reject(new Error(`Paper server exited early (code=${code}, signal=${signal}). Last logs:
+${this.logs.slice(-25).join("\n")}`));
+        }
+      });
+    });
+  }
+  sendCommand(command) {
+    if (!this.proc?.stdin || !this.running) {
+      throw new Error("Paper server is not running");
+    }
+    const clean = command.startsWith("/") ? command.slice(1) : command;
+    this.proc.stdin.write(`${clean}
+`);
+  }
+  async restart(newPluginJars, timeoutMs = 9e4) {
+    await this.stop();
+    if (newPluginJars) {
+      this.pluginJars = [...newPluginJars];
+    }
+    return this.start(timeoutMs);
+  }
+  async stop() {
+    if (!this.proc)
+      return;
+    const proc = this.proc;
+    try {
+      proc.stdin?.write("stop\n");
+    } catch {
+    }
+    await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        try {
+          proc.kill("SIGKILL");
+        } catch {
+        }
+        resolve();
+      }, 1e4);
+      timer.unref();
+      proc.once("exit", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    proc.stdin?.destroy();
+    proc.stdout?.destroy();
+    proc.stderr?.destroy();
+    this.proc = null;
+    this.ready = false;
+  }
+};
+
+// packages/mcp/dist/session.js
+var Vec3Schema = z3.object({
+  x: z3.number(),
+  y: z3.number(),
+  z: z3.number()
+});
+var FramingAngleSchema = z3.enum([
+  "front_iso",
+  "back_iso",
+  "three_quarter",
+  "eye_level",
+  "top"
+]);
+var ShowcaseCardConfigSchema = z3.object({
+  backdrop: z3.enum(["blurred_world", "dark_studio", "gradient_slate", "transparent"]).optional(),
+  title: z3.string().optional(),
+  subtitle: z3.string().optional(),
+  padding: z3.number().int().min(8).max(200).optional()
+});
+var CameraKeyframeSchema = z3.object({
+  x: z3.number(),
+  y: z3.number(),
+  z: z3.number(),
+  lookAt: Vec3Schema.optional(),
+  yaw: z3.number().optional(),
+  pitch: z3.number().optional(),
+  fov: z3.number().min(15).max(120).optional()
+});
+var INTERACTIVE_ACTION_SCHEMAS = [
+  z3.object({ type: z3.literal("command"), command: z3.string().min(1) }),
+  z3.object({ type: z3.literal("console"), command: z3.string().min(1) }),
+  z3.object({ type: z3.literal("wait"), ms: z3.number().int().min(10).max(3e4) }),
+  z3.object({
+    type: z3.literal("wait_ready"),
+    settleFrames: z3.number().int().min(1).max(60).optional(),
+    timeoutMs: z3.number().int().positive().optional()
+  }),
+  z3.object({
+    type: z3.literal("wait_for"),
+    event: z3.enum(["gui_open", "gui_close", "chat", "title", "actionbar"]),
+    contains: z3.string().optional(),
+    timeoutMs: z3.number().int().positive().default(1e4)
+  }),
+  z3.object({
+    type: z3.literal("click_slot"),
+    slot: z3.number().int().nonnegative(),
+    button: z3.enum(["left", "right", "shift_left", "shift_right", "middle", "drop"]).default("left")
+  }),
+  z3.object({
+    type: z3.literal("hover_slot"),
+    slot: z3.number().int().nonnegative(),
+    shift: z3.boolean().default(false),
+    ctrl: z3.boolean().default(false),
+    alt: z3.boolean().default(false)
+  }),
+  z3.object({ type: z3.literal("clear_hover") }),
+  z3.object({ type: z3.literal("close_screen") }),
+  z3.object({
+    type: z3.literal("use_item"),
+    hand: z3.enum(["main", "off"]).default("main"),
+    slot: z3.number().int().min(0).max(8).optional()
+  }),
+  z3.object({
+    type: z3.literal("interact_block"),
+    x: z3.number().int(),
+    y: z3.number().int(),
+    z: z3.number().int(),
+    face: z3.enum(["up", "down", "north", "south", "east", "west"]).default("up"),
+    hand: z3.enum(["main", "off"]).default("main"),
+    slot: z3.number().int().min(0).max(8).optional()
+  }),
+  z3.object({
+    type: z3.literal("click_widget"),
+    index: z3.number().int().nonnegative().optional(),
+    label: z3.string().min(1).optional(),
+    x: z3.number().optional(),
+    y: z3.number().optional(),
+    button: z3.enum(["left", "right", "middle"]).default("left")
+  }),
+  z3.object({
+    type: z3.literal("type_text"),
+    text: z3.string(),
+    widgetIndex: z3.number().int().nonnegative().optional(),
+    widgetLabel: z3.string().min(1).optional(),
+    clearFirst: z3.boolean().default(false),
+    submit: z3.boolean().default(false)
+  }),
+  z3.object({
+    type: z3.literal("press_key"),
+    key: z3.string().min(1),
+    shift: z3.boolean().default(false),
+    ctrl: z3.boolean().default(false),
+    alt: z3.boolean().default(false)
+  }),
+  z3.object({ type: z3.literal("clear_chat") }),
+  z3.object({
+    type: z3.literal("camera"),
+    x: z3.number(),
+    y: z3.number(),
+    z: z3.number(),
+    yaw: z3.number(),
+    pitch: z3.number(),
+    fov: z3.number().min(15).max(120).optional(),
+    hideHand: z3.boolean().default(true)
+  }),
+  z3.object({
+    type: z3.literal("frame_box"),
+    min: Vec3Schema,
+    max: Vec3Schema,
+    angle: FramingAngleSchema.default("three_quarter"),
+    fov: z3.number().min(15).max(120).default(48),
+    padding: z3.number().min(0).max(2).default(0.35)
+  }),
+  z3.object({
+    type: z3.literal("frame_display"),
+    contains: z3.string().optional(),
+    angle: FramingAngleSchema.default("three_quarter"),
+    fov: z3.number().min(15).max(120).default(48),
+    padding: z3.number().min(0).max(2).default(0.45),
+    boxRadius: z3.number().positive().default(1.2)
+  }),
+  z3.object({ type: z3.literal("reset_camera") }),
+  z3.object({
+    type: z3.literal("build_studio"),
+    preset: z3.enum(["pedestal", "plaza", "dark_void"]).default("pedestal"),
+    center: Vec3Schema.default({ x: 0, y: -60, z: 3 })
+  })
+];
+var ClipStepSchema = z3.discriminatedUnion("type", INTERACTIVE_ACTION_SCHEMAS);
+var RunActionSchema = z3.discriminatedUnion("type", [
+  ...INTERACTIVE_ACTION_SCHEMAS,
+  z3.object({
+    type: z3.literal("record_orbit"),
+    name: z3.string().min(1),
+    center: Vec3Schema.optional(),
+    targetDisplay: z3.string().optional(),
+    radius: z3.number().positive().default(4.2),
+    heightOffset: z3.number().default(0.6),
+    startAngleDeg: z3.number().default(-45),
+    sweepDeg: z3.number().default(180),
+    frames: z3.number().int().min(4).max(180).default(24),
+    fps: z3.number().int().min(2).max(30).default(12),
+    fov: z3.number().min(15).max(120).default(48),
+    hideHud: z3.boolean().default(true),
+    format: z3.enum(["webp", "gif", "mp4"]).default("webp"),
+    maxWidth: z3.number().int().min(160).max(1920).default(960)
+  }),
+  z3.object({
+    type: z3.literal("record_path"),
+    name: z3.string().min(1),
+    keyframes: z3.array(CameraKeyframeSchema).min(2),
+    lookAt: Vec3Schema.optional(),
+    targetDisplay: z3.string().optional(),
+    frames: z3.number().int().min(4).max(240).default(36),
+    fps: z3.number().int().min(2).max(60).default(15),
+    fov: z3.number().min(15).max(120).default(48),
+    easing: z3.enum(["linear", "ease_in_out", "ease_out"]).default("ease_in_out"),
+    interpolation: z3.enum(["catmull_rom", "linear"]).default("catmull_rom"),
+    closed: z3.boolean().default(false),
+    timeSweep: z3.object({
+      startTick: z3.number().int().min(0),
+      endTick: z3.number().int().min(0)
+    }).optional(),
+    hideHud: z3.boolean().default(true),
+    format: z3.enum(["webp", "gif", "mp4"]).default("webp"),
+    maxWidth: z3.number().int().min(160).max(1920).default(960)
+  }),
+  z3.object({
+    type: z3.literal("record_clip"),
+    name: z3.string().min(1),
+    actions: z3.array(ClipStepSchema).min(1),
+    fps: z3.number().int().min(2).max(30).default(12),
+    format: z3.enum(["webp", "gif", "mp4"]).default("webp"),
+    maxWidth: z3.number().int().min(160).max(1920).default(960),
+    hideHud: z3.boolean().default(false),
+    hideHand: z3.boolean().default(false),
+    region: z3.enum(["full", "gui"]).default("full"),
+    leadInFrames: z3.number().int().min(0).max(30).default(2),
+    holdEndFrames: z3.number().int().min(0).max(60).default(6),
+    framesPerStep: z3.number().int().min(1).max(15).default(2)
+  }),
+  z3.object({
+    type: z3.literal("compare_card"),
+    name: z3.string().min(1),
+    left: z3.string().min(1),
+    right: z3.string().min(1),
+    mode: z3.enum(["split", "side_by_side"]).default("split"),
+    splitRatio: z3.number().min(0.1).max(0.9).default(0.5),
+    leftLabel: z3.string().default("Before"),
+    rightLabel: z3.string().default("After"),
+    title: z3.string().optional(),
+    subtitle: z3.string().optional(),
+    backdrop: z3.enum(["dark_studio", "gradient_slate", "transparent"]).default("gradient_slate"),
+    padding: z3.number().int().min(8).max(200).optional(),
+    maxWidth: z3.number().int().min(320).max(3840).optional()
+  }),
+  z3.object({
+    type: z3.literal("capture"),
+    name: z3.string().min(1),
+    region: CaptureRegionSchema.default("full"),
+    padding: z3.number().int().min(0).max(400).optional(),
+    hideHud: z3.boolean().default(false),
+    hideHand: z3.boolean().default(false),
+    hoverSlots: z3.array(z3.number().int().nonnegative()).optional(),
+    hoverShift: z3.boolean().default(false),
+    overlay: z3.enum(["none", "slot_indices"]).default("none"),
+    checkMissingTextures: z3.boolean().default(true),
+    showcaseCard: ShowcaseCardConfigSchema.optional()
+  })
+]);
+function buildStudioCommands(preset, center) {
+  const cx = Math.floor(center.x);
+  const cy = Math.floor(center.y);
+  const cz = Math.floor(center.z);
+  const cmds = [
+    `fill ${cx - 8} ${cy} ${cz - 8} ${cx + 8} ${cy + 8} ${cz + 8} air`
+  ];
+  if (preset === "dark_void") {
+    cmds.push(`fill ${cx - 6} ${cy - 1} ${cz - 6} ${cx + 6} ${cy - 1} ${cz + 6} black_concrete`, `fill ${cx - 1} ${cy} ${cz - 1} ${cx + 1} ${cy} ${cz + 1} polished_blackstone_slab`, `setblock ${cx} ${cy} ${cz} gilded_blackstone`);
+  } else if (preset === "plaza") {
+    cmds.push(`fill ${cx - 7} ${cy - 1} ${cz - 7} ${cx + 7} ${cy - 1} ${cz + 7} stone_bricks`, `fill ${cx - 3} ${cy - 1} ${cz - 3} ${cx + 3} ${cy - 1} ${cz + 3} smooth_quartz`, `setblock ${cx - 4} ${cy} ${cz - 4} oak_fence`, `setblock ${cx - 4} ${cy + 1} ${cz - 4} lantern`, `setblock ${cx + 4} ${cy} ${cz - 4} oak_fence`, `setblock ${cx + 4} ${cy + 1} ${cz - 4} lantern`, `setblock ${cx - 4} ${cy} ${cz + 4} oak_fence`, `setblock ${cx - 4} ${cy + 1} ${cz + 4} lantern`, `setblock ${cx + 4} ${cy} ${cz + 4} oak_fence`, `setblock ${cx + 4} ${cy + 1} ${cz + 4} lantern`);
+  } else {
+    cmds.push(`fill ${cx - 5} ${cy - 1} ${cz - 5} ${cx + 5} ${cy - 1} ${cz + 5} polished_deepslate`, `fill ${cx - 2} ${cy - 1} ${cz - 2} ${cx + 2} ${cy - 1} ${cz + 2} smooth_quartz`, `fill ${cx - 1} ${cy} ${cz - 1} ${cx + 1} ${cy} ${cz + 1} polished_deepslate_slab`, `setblock ${cx} ${cy} ${cz} chiseled_quartz_block`, `setblock ${cx - 3} ${cy} ${cz - 3} deepslate_brick_wall`, `setblock ${cx - 3} ${cy + 1} ${cz - 3} soul_lantern`, `setblock ${cx + 3} ${cy} ${cz - 3} deepslate_brick_wall`, `setblock ${cx + 3} ${cy + 1} ${cz - 3} soul_lantern`, `setblock ${cx - 3} ${cy} ${cz + 3} deepslate_brick_wall`, `setblock ${cx - 3} ${cy + 1} ${cz + 3} soul_lantern`, `setblock ${cx + 3} ${cy} ${cz + 3} deepslate_brick_wall`, `setblock ${cx + 3} ${cy + 1} ${cz + 3} soul_lantern`);
+  }
+  return cmds;
+}
+var SpyglassSessionManager = class {
+  env = null;
+  server = null;
+  client = null;
+  loader = "paper";
+  pluginJars = [];
+  modJars = [];
+  mcVersion = DEFAULT_MC_VERSION;
+  username = "SpyglassCam";
+  profile = "verify";
+  shadersEnabled = false;
+  resourcePacks = [];
+  shaderPackSpec;
+  worldName = "spyglass_test";
+  worldType = "flat";
+  lensModJarOverride;
+  instanceNameOverride;
+  get isActive() {
+    if (this.loader === "paper") {
+      return Boolean(this.server?.isReady && this.client?.running && this.client.rpc.connected);
+    }
+    return Boolean(this.client?.running && this.client.rpc.connected);
+  }
+  get activeLoader() {
+    return this.loader;
+  }
+  get playerUsername() {
+    return this.username;
+  }
+  getCapturedErrors() {
+    if (this.loader === "paper" && this.server) {
+      return this.server.capturedErrors;
+    }
+    return this.client?.capturedErrors ?? [];
+  }
+  async sendServerCommand(command) {
+    if (this.loader === "paper" && this.server) {
+      this.server.sendCommand(command);
+      return;
+    }
+    await this.client.rpc.call("server_command", { command });
+  }
+  getStatus() {
+    return {
+      active: this.isActive,
+      loader: this.loader,
+      mcVersion: this.mcVersion,
+      profile: this.profile,
+      shadersEnabled: this.shadersEnabled,
+      serverRunning: this.server?.running ?? false,
+      serverAddress: this.server?.address ?? null,
+      worldName: this.loader === "paper" ? null : this.worldName,
+      clientRunning: this.client?.running ?? false,
+      rpcConnected: this.client?.rpc.connected ?? false,
+      pluginJars: this.pluginJars,
+      modJars: this.modJars,
+      resourcePacks: this.resourcePacks,
+      shaderPack: this.shaderPackSpec ?? null,
+      serverErrorCount: this.getCapturedErrors().length
+    };
+  }
+  async start(opts) {
+    const loader = opts.loader ?? "paper";
+    const mcVersion = opts.mcVersion ?? DEFAULT_MC_VERSION;
+    const shaderPackSpec = opts.shaderPack?.trim() || void 0;
+    const profile = shaderPackSpec ? "showcase" : opts.profile ?? "verify";
+    const shaders = Boolean(shaderPackSpec || opts.shaders && profile === "showcase");
+    const clientLoader = loader === "neoforge" ? "neoforge" : "fabric";
+    const resolvedLens = await ensureLensJar(getSpyglassPaths(), clientLoader, mcVersion, {
+      overridePath: opts.lensModJar
+    });
+    const lensJar = resolvedLens.jarPath;
+    const resolvedPlugins = (opts.pluginJars ?? []).map((p) => path14.resolve(p));
+    const resolvedMods = (opts.modJars ?? []).map((m) => path14.resolve(m));
+    const resolvedResourcePacks = (opts.resourcePacks ?? []).map((r) => path14.resolve(r));
+    for (const p of [...resolvedPlugins, ...resolvedMods, ...resolvedResourcePacks]) {
+      await fsp12.access(p);
+    }
+    const sameResourcePacks = this.resourcePacks.length === resolvedResourcePacks.length && this.resourcePacks.every((p, i) => p === resolvedResourcePacks[i]);
+    if (loader === "paper" && this.loader === "paper" && this.client?.running && this.client.rpc.connected && this.mcVersion === mcVersion && this.profile === profile && this.shadersEnabled === shaders && this.shaderPackSpec === shaderPackSpec && sameResourcePacks && this.server) {
+      return this.deploy({
+        pluginJars: resolvedPlugins,
+        resetWorld: opts.resetWorld,
+        opPlayer: opts.opPlayer
+      });
+    }
+    await this.stop();
+    this.loader = loader;
+    this.mcVersion = mcVersion;
+    this.pluginJars = resolvedPlugins;
+    this.modJars = resolvedMods;
+    this.resourcePacks = resolvedResourcePacks;
+    this.shaderPackSpec = shaderPackSpec;
+    this.username = opts.username ?? "SpyglassCam";
+    this.profile = profile;
+    this.shadersEnabled = shaders;
+    this.worldName = opts.worldName ?? "spyglass_test";
+    this.worldType = opts.worldType ?? "flat";
+    this.lensModJarOverride = opts.lensModJar;
+    this.instanceNameOverride = opts.instanceName;
+    this.env = await provisionForLoader(loader, { mcVersion });
+    const showcaseModJars = [];
+    const profileWarnings = [];
+    if (shaders) {
+      const sm = await provisionShowcaseMods(this.env.paths, mcVersion, clientLoader);
+      if (sm.sodiumJar)
+        showcaseModJars.push(sm.sodiumJar);
+      if (sm.irisJar)
+        showcaseModJars.push(sm.irisJar);
+      profileWarnings.push(...sm.warnings);
+    }
+    let resolvedShaderPackPath;
+    if (shaderPackSpec) {
+      const sp2 = await resolveShaderPack(this.env.paths, shaderPackSpec, mcVersion);
+      resolvedShaderPackPath = sp2.path;
+    }
+    const verTag = mcVersion === DEFAULT_MC_VERSION ? "" : `-${mcVersion}`;
+    const instancePrefix = `${opts.instanceName ?? (profile === "showcase" ? "showcase" : "mcp")}${verTag}`;
+    if (loader === "paper") {
+      this.server = await ManagedPaperServer.create({
+        java: this.env.java,
+        paperJar: this.env.paper.jarPath,
+        workDir: path14.join(this.env.paths.instancesDir, `${instancePrefix}-paper`),
+        pluginJars: resolvedPlugins,
+        resetWorld: opts.resetWorld
+      });
+      this.client = await ManagedMinecraftClient.create({
+        paths: this.env.paths,
+        java: this.env.java,
+        minecraft: this.env.minecraft,
+        loader: "fabric",
+        fabric: this.env.fabric,
+        lensModJar: lensJar,
+        extraModJars: showcaseModJars,
+        resourcePacks: resolvedResourcePacks,
+        shaderPack: resolvedShaderPackPath,
+        username: this.username,
+        instanceName: `${instancePrefix}-client`
+      });
+      const [serverStart] = await Promise.all([this.server.start(), this.client.start()]);
+      const conn = await this.client.rpc.call("connect", { host: "127.0.0.1", port: this.server.port, timeoutMs: 3e4 }, 35e3);
+      if (opts.opPlayer !== false) {
+        this.server.sendCommand(`op ${this.username}`);
+      }
+      await this.client.rpc.call("wait_ready", { settleFrames: 4, timeoutMs: 2e4 }, 25e3);
+      return {
+        status: "ready",
+        loader,
+        mcVersion,
+        profile,
+        shadersEnabled: shaders && showcaseModJars.length > 0,
+        profileWarnings,
+        serverAddress: this.server.address,
+        startupSeconds: serverStart.startupSeconds ?? null,
+        playerName: conn.playerName,
+        pluginJars: resolvedPlugins,
+        modJars: [],
+        serverErrors: this.server.capturedErrors
+      };
+    }
+    const tStart = Date.now();
+    this.client = await ManagedMinecraftClient.create({
+      paths: this.env.paths,
+      java: this.env.java,
+      minecraft: this.env.minecraft,
+      loader: clientLoader,
+      fabric: this.env.fabric,
+      neoforge: this.env.neoforge,
+      lensModJar: lensJar,
+      extraModJars: [...resolvedMods, ...showcaseModJars],
+      resourcePacks: resolvedResourcePacks,
+      shaderPack: resolvedShaderPackPath,
+      username: this.username,
+      instanceName: `${instancePrefix}-${clientLoader}`
+    });
+    await this.client.start(9e4);
+    const sp = await this.client.rpc.call("open_singleplayer", {
+      worldName: this.worldName,
+      flat: this.worldType !== "normal",
+      reset: opts.resetWorld ?? true,
+      timeoutMs: 6e4
+    }, 65e3);
+    await this.client.rpc.call("wait_ready", { settleFrames: 4, timeoutMs: 25e3 }, 3e4);
+    return {
+      status: "ready",
+      loader,
+      mcVersion,
+      profile,
+      shadersEnabled: shaders && showcaseModJars.length > 0,
+      profileWarnings,
+      serverAddress: null,
+      worldName: sp.worldName,
+      startupSeconds: Number(((Date.now() - tStart) / 1e3).toFixed(2)),
+      playerName: sp.playerName,
+      pluginJars: [],
+      modJars: resolvedMods,
+      serverErrors: this.client.capturedErrors
+    };
+  }
+  async deploy(opts) {
+    if (!this.client || !this.client.running) {
+      throw new Error("No active Spyglass session. Call spyglass_session(action='start') first.");
+    }
+    if (this.loader !== "paper") {
+      const nextMods = opts.modJars ? opts.modJars.map((m) => path14.resolve(m)) : this.modJars;
+      const res = await this.start({
+        loader: this.loader,
+        modJars: nextMods,
+        mcVersion: this.mcVersion,
+        lensModJar: this.lensModJarOverride,
+        resetWorld: opts.resetWorld ?? true,
+        worldName: this.worldName,
+        worldType: this.worldType,
+        username: this.username,
+        instanceName: this.instanceNameOverride,
+        profile: this.profile,
+        shaders: this.shadersEnabled,
+        resourcePacks: this.resourcePacks,
+        shaderPack: this.shaderPackSpec
+      });
+      return { ...res, status: "reloaded" };
+    }
+    if (!this.server) {
+      throw new Error("No active Paper server in session. Call spyglass_session(action='start') first.");
+    }
+    const nextPlugins = opts.pluginJars ? opts.pluginJars.map((p) => path14.resolve(p)) : this.pluginJars;
+    for (const p of nextPlugins) {
+      await fsp12.access(p);
+    }
+    this.pluginJars = nextPlugins;
+    await this.client.rpc.call("disconnect", {});
+    const restartInfo = await this.server.restart(nextPlugins);
+    const conn = await this.client.rpc.call("connect", { host: "127.0.0.1", port: this.server.port, timeoutMs: 3e4 }, 35e3);
+    if (opts.opPlayer !== false) {
+      this.server.sendCommand(`op ${this.username}`);
+    }
+    await this.client.rpc.call("wait_ready", { settleFrames: 4, timeoutMs: 2e4 }, 25e3);
+    return {
+      status: "reloaded",
+      loader: this.loader,
+      mcVersion: this.mcVersion,
+      profile: this.profile,
+      serverAddress: this.server.address,
+      startupSeconds: restartInfo.startupSeconds ?? null,
+      playerName: conn.playerName,
+      pluginJars: nextPlugins,
+      modJars: [],
+      serverErrors: this.server.capturedErrors
+    };
+  }
+  async inspect() {
+    this.assertReady();
+    const state = await this.client.rpc.call("get_state", {});
+    const serverErrors = this.getCapturedErrors();
+    const lintFindings = lintClientState(state, serverErrors);
+    return { state, serverErrors, lintFindings };
+  }
+  async runActions(rawActions, options) {
+    this.assertReady();
+    const client = this.client;
+    const outDir = path14.resolve(options?.outputDir ?? ".spyglass/output");
+    await fsp12.mkdir(outDir, { recursive: true });
+    const preState = await client.rpc.call("get_state", {});
+    const chatStartIndex = options?.chatStartIndex ?? preState.recentChat.length;
+    const errorOffset = this.getCapturedErrors().length;
+    const captures = [];
+    const clips = [];
+    const extraFindings = [];
+    let stepsExecuted = 0;
+    for (const raw of rawActions) {
+      const action = RunActionSchema.parse(raw);
+      stepsExecuted++;
+      switch (action.type) {
+        case "record_orbit": {
+          const clip = await this.executeRecordOrbit(action, outDir);
+          clips.push(clip);
+          break;
+        }
+        case "record_path": {
+          const clip = await this.executeRecordPath(action, outDir);
+          clips.push(clip);
+          break;
+        }
+        case "record_clip": {
+          const clip = await this.executeRecordClip(action, outDir);
+          clips.push(clip);
+          break;
+        }
+        case "compare_card": {
+          const artifact = await this.executeCompareCard(action, captures, outDir);
+          captures.push(artifact);
+          break;
+        }
+        case "capture": {
+          const artifact = await this.executeCapture(action, outDir);
+          captures.push(artifact);
+          if (artifact.missingTextureDetected) {
+            extraFindings.push({
+              code: "MISSING_TEXTURE",
+              severity: "error",
+              surface: `capture:${artifact.name}`,
+              message: `Detected missing-texture (magenta/black checkerboard) pixels in "${artifact.name}"`,
+              sample: artifact.path
+            });
+          }
+          break;
+        }
+        default:
+          await this.executeInteractiveStep(action);
+          break;
+      }
+    }
+    const state = await client.rpc.call("get_state", {});
+    const serverErrors = this.getCapturedErrors().slice(errorOffset);
+    const lintFindings = [
+      ...lintClientState(state, serverErrors, { chatStartIndex }),
+      ...extraFindings
+    ];
+    return { captures, clips, state, serverErrors, lintFindings, stepsExecuted };
+  }
+  async executeInteractiveStep(action) {
+    const client = this.client;
+    switch (action.type) {
+      case "command":
+        await client.rpc.call("send_command", { command: action.command });
+        break;
+      case "console":
+        await this.sendServerCommand(action.command);
+        break;
+      case "wait":
+        await new Promise((r) => setTimeout(r, action.ms));
+        break;
+      case "wait_ready":
+        await client.rpc.call("wait_ready", {
+          settleFrames: action.settleFrames ?? 3,
+          timeoutMs: action.timeoutMs ?? 2e4
+        }, (action.timeoutMs ?? 2e4) + 5e3);
+        break;
+      case "wait_for":
+        await client.rpc.waitForEvent(action.event, action.timeoutMs, (ev) => {
+          if (!action.contains)
+            return true;
+          return JSON.stringify(ev.payload).toLowerCase().includes(action.contains.toLowerCase());
+        });
+        break;
+      case "click_slot":
+        await client.rpc.call("click_slot", { slot: action.slot, button: action.button });
+        break;
+      case "hover_slot":
+        await client.rpc.call("hover_slot", {
+          slot: action.slot,
+          shift: action.shift,
+          ctrl: action.ctrl,
+          alt: action.alt
+        });
+        break;
+      case "clear_hover":
+        await client.rpc.call("clear_hover", {});
+        break;
+      case "close_screen":
+        await client.rpc.call("close_screen", {});
+        break;
+      case "use_item":
+        await client.rpc.call("use_item", { hand: action.hand, slot: action.slot });
+        break;
+      case "interact_block":
+        await client.rpc.call("interact_block", {
+          x: action.x,
+          y: action.y,
+          z: action.z,
+          face: action.face,
+          hand: action.hand,
+          slot: action.slot
+        });
+        break;
+      case "click_widget":
+        await client.rpc.call("click_widget", {
+          index: action.index,
+          label: action.label,
+          x: action.x,
+          y: action.y,
+          button: action.button
+        });
+        break;
+      case "type_text":
+        await client.rpc.call("type_text", {
+          text: action.text,
+          widgetIndex: action.widgetIndex,
+          widgetLabel: action.widgetLabel,
+          clearFirst: action.clearFirst,
+          submit: action.submit
+        });
+        break;
+      case "press_key":
+        await client.rpc.call("press_key", {
+          key: action.key,
+          shift: action.shift,
+          ctrl: action.ctrl,
+          alt: action.alt
+        });
+        break;
+      case "clear_chat":
+        await client.rpc.call("clear_chat", {});
+        break;
+      case "camera":
+        await client.rpc.call("set_camera", {
+          x: action.x,
+          y: action.y,
+          z: action.z,
+          yaw: action.yaw,
+          pitch: action.pitch,
+          fov: action.fov,
+          hideHand: action.hideHand
+        });
+        break;
+      case "frame_box": {
+        const pose = computeFramedPose({
+          min: action.min,
+          max: action.max,
+          angle: action.angle,
+          fov: action.fov,
+          padding: action.padding
+        });
+        await client.rpc.call("set_camera", { ...pose, hideHand: true });
+        break;
+      }
+      case "frame_display": {
+        const st = await client.rpc.call("get_state", {});
+        const target = st.nearbyDisplays.find((d) => action.contains ? (d.text ?? "").toLowerCase().includes(action.contains.toLowerCase()) : true);
+        if (!target) {
+          throw new Error(`frame_display: no nearby display entity found${action.contains ? ` matching "${action.contains}"` : ""}`);
+        }
+        const r = action.boxRadius;
+        const pose = computeFramedPose({
+          min: { x: target.x - r, y: target.y - r * 0.6, z: target.z - r },
+          max: { x: target.x + r, y: target.y + r * 0.9, z: target.z + r },
+          angle: action.angle,
+          fov: action.fov,
+          padding: action.padding
+        });
+        await client.rpc.call("set_camera", { ...pose, hideHand: true });
+        break;
+      }
+      case "reset_camera":
+        await client.rpc.call("reset_camera", {});
+        break;
+      case "build_studio": {
+        for (const cmd of buildStudioCommands(action.preset, action.center)) {
+          await this.sendServerCommand(cmd);
+        }
+        await new Promise((r) => setTimeout(r, 350));
+        break;
+      }
+    }
+  }
+  async executeRecordPath(action, outDir) {
+    const client = this.client;
+    let lookAt = action.lookAt;
+    if (!lookAt && action.targetDisplay) {
+      const st = await client.rpc.call("get_state", {});
+      const disp = st.nearbyDisplays.find((d) => (d.text ?? "").toLowerCase().includes(action.targetDisplay.toLowerCase()));
+      if (disp) {
+        lookAt = { x: disp.x, y: disp.y, z: disp.z };
+      }
+    }
+    const poses = computeCameraPath({
+      keyframes: action.keyframes,
+      lookAt,
+      frames: action.frames,
+      fov: action.fov,
+      easing: action.easing,
+      interpolation: action.interpolation,
+      closed: action.closed
+    });
+    const frames = [];
+    const total = poses.length;
+    for (let i = 0; i < total; i++) {
+      const pose = poses[i];
+      if (action.timeSweep) {
+        const t = total > 1 ? i / (total - 1) : 0;
+        const tick = Math.round(action.timeSweep.startTick + (action.timeSweep.endTick - action.timeSweep.startTick) * t);
+        await this.sendServerCommand(`time set ${tick}`);
+      }
+      await client.rpc.call("set_camera", { ...pose, hideHand: true });
+      const shot = await client.rpc.call("capture", {
+        hideHud: action.hideHud,
+        hideHand: true,
+        settleTicks: 1
+      });
+      frames.push(Buffer.from(shot.base64, "base64"));
+    }
+    const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const ext = `.${action.format}`;
+    const outPath = path14.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
+    const encoded = await encodeAnimation(frames, {
+      format: action.format,
+      fps: action.fps,
+      outputPath: outPath,
+      maxWidth: action.maxWidth
+    });
+    return {
+      name: action.name,
+      path: encoded.outputPath,
+      format: encoded.format,
+      frameCount: encoded.frameCount,
+      fps: encoded.fps,
+      sizeBytes: encoded.sizeBytes
+    };
+  }
+  async executeRecordClip(action, outDir) {
+    const client = this.client;
+    const frames = [];
+    const frameIntervalMs = Math.max(16, Math.round(1e3 / action.fps));
+    const grabFrame = async () => {
+      const shot = await client.rpc.call("capture", {
+        hideHud: action.hideHud,
+        hideHand: action.hideHand,
+        region: action.region,
+        settleTicks: 1
+      });
+      let buf = Buffer.from(shot.base64, "base64");
+      if (action.region === "gui" && shot.regions?.gui) {
+        buf = (await cropRegion(buf, shot.regions.gui, { padding: 16 })).buffer;
+      }
+      frames.push(buf);
+    };
+    for (let i = 0; i < action.leadInFrames; i++) {
+      await grabFrame();
+    }
+    for (const step of action.actions) {
+      if (step.type === "wait") {
+        const samples = Math.max(1, Math.round(step.ms / 1e3 * action.fps));
+        for (let i = 0; i < samples; i++) {
+          const t0 = Date.now();
+          await grabFrame();
+          const remain = frameIntervalMs - (Date.now() - t0);
+          if (remain > 5) {
+            await new Promise((r) => setTimeout(r, remain));
+          }
+        }
+      } else {
+        await this.executeInteractiveStep(step);
+        for (let i = 0; i < action.framesPerStep; i++) {
+          await grabFrame();
+        }
+      }
+    }
+    for (let i = 0; i < action.holdEndFrames; i++) {
+      await grabFrame();
+    }
+    const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const ext = `.${action.format}`;
+    const outPath = path14.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
+    const encoded = await encodeAnimation(frames, {
+      format: action.format,
+      fps: action.fps,
+      outputPath: outPath,
+      maxWidth: action.maxWidth
+    });
+    return {
+      name: action.name,
+      path: encoded.outputPath,
+      format: encoded.format,
+      frameCount: encoded.frameCount,
+      fps: encoded.fps,
+      sizeBytes: encoded.sizeBytes
+    };
+  }
+  async executeCompareCard(action, captures, outDir) {
+    const resolveImageBuffer = async (ref) => {
+      const fromBatch = captures.find((c) => c.name === ref);
+      if (fromBatch) {
+        return Buffer.from(fromBatch.base64, "base64");
+      }
+      const candidates = [
+        path14.resolve(ref),
+        path14.resolve(outDir, ref),
+        path14.resolve(outDir, `${ref}.png`)
+      ];
+      for (const candidate of candidates) {
+        if (fs6.existsSync(candidate)) {
+          return fsp12.readFile(candidate);
+        }
+      }
+      throw new Error(`compare_card: could not find capture or file "${ref}"`);
+    };
+    const [leftBuf, rightBuf] = await Promise.all([
+      resolveImageBuffer(action.left),
+      resolveImageBuffer(action.right)
+    ]);
+    const card = await renderComparisonCard(leftBuf, rightBuf, {
+      mode: action.mode,
+      splitRatio: action.splitRatio,
+      leftLabel: action.leftLabel,
+      rightLabel: action.rightLabel,
+      title: action.title,
+      subtitle: action.subtitle,
+      backdrop: action.backdrop,
+      padding: action.padding,
+      maxWidth: action.maxWidth
+    });
+    const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const baseName = safeName.endsWith(".png") ? safeName.slice(0, -4) : safeName;
+    const outPath = path14.join(outDir, `${baseName}.png`);
+    await fsp12.writeFile(outPath, card.buffer);
+    return {
+      name: action.name,
+      path: outPath,
+      width: card.width,
+      height: card.height,
+      base64: card.buffer.toString("base64"),
+      region: `compare_${card.mode}`,
+      missingTextureDetected: false
+    };
+  }
+  async executeRecordOrbit(action, outDir) {
+    const client = this.client;
+    let center = action.center;
+    if (!center) {
+      const st = await client.rpc.call("get_state", {});
+      const disp = st.nearbyDisplays.find((d) => action.targetDisplay ? (d.text ?? "").toLowerCase().includes(action.targetDisplay.toLowerCase()) : true);
+      if (disp) {
+        center = { x: disp.x, y: disp.y, z: disp.z };
+      } else if (st.player) {
+        center = { x: st.player.x, y: st.player.y + 1.2, z: st.player.z };
+      } else {
+        center = { x: 0, y: -59, z: 3 };
+      }
+    }
+    const poses = computeOrbitPath({
+      center,
+      radius: action.radius,
+      heightOffset: action.heightOffset,
+      startAngleDeg: action.startAngleDeg,
+      sweepDeg: action.sweepDeg,
+      frames: action.frames,
+      fov: action.fov
+    });
+    const frames = [];
+    for (const pose of poses) {
+      await client.rpc.call("set_camera", { ...pose, hideHand: true });
+      const shot = await client.rpc.call("capture", {
+        hideHud: action.hideHud,
+        hideHand: true,
+        settleTicks: 1
+      });
+      frames.push(Buffer.from(shot.base64, "base64"));
+    }
+    const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const ext = `.${action.format}`;
+    const outPath = path14.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
+    const encoded = await encodeAnimation(frames, {
+      format: action.format,
+      fps: action.fps,
+      outputPath: outPath,
+      maxWidth: action.maxWidth
+    });
+    return {
+      name: action.name,
+      path: encoded.outputPath,
+      format: encoded.format,
+      frameCount: encoded.frameCount,
+      fps: encoded.fps,
+      sizeBytes: encoded.sizeBytes
+    };
+  }
+  async executeCapture(action, outDir) {
+    const client = this.client;
+    const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const baseName = safeName.endsWith(".png") ? safeName.slice(0, -4) : safeName;
+    const outPath = path14.join(outDir, `${baseName}.png`);
+    if (action.hoverSlots && action.hoverSlots.length > 0) {
+      const tiles = [];
+      await client.rpc.call("clear_hover", {});
+      const baseShot = await client.rpc.call("capture", {
+        hideHud: action.hideHud,
+        hideHand: action.hideHand,
+        settleTicks: 2
+      });
+      const baseBuf = Buffer.from(baseShot.base64, "base64");
+      const guiBox = baseShot.regions?.gui;
+      const baseImg = guiBox ? (await cropRegion(baseBuf, guiBox, { padding: action.padding ?? 24 })).buffer : baseBuf;
+      tiles.push({ label: "Base GUI", image: baseImg });
+      for (const slot of action.hoverSlots) {
+        const hover = await client.rpc.call("hover_slot", { slot, shift: action.hoverShift });
+        const shot2 = await client.rpc.call("capture", {
+          hideHud: action.hideHud,
+          hideHand: action.hideHand,
+          settleTicks: 2
+        });
+        const rawBuf = Buffer.from(shot2.base64, "base64");
+        const tileBuf = rawBuf;
+        const shiftSuffix = action.hoverShift ? " [Shift]" : "";
+        const label = hover.itemName ? `Slot ${slot}${shiftSuffix} \u2014 ${hover.itemName}` : `Slot ${slot}${shiftSuffix}`;
+        tiles.push({ label, image: tileBuf });
+      }
+      await client.rpc.call("clear_hover", {});
+      const sheet = await composeContactSheet(tiles, { columns: 2, maxTileWidth: 720 });
+      await fsp12.writeFile(outPath, sheet.buffer);
+      const mt2 = action.checkMissingTextures ? await detectMissingTexture(baseImg) : { detected: false };
+      return {
+        name: action.name,
+        path: outPath,
+        width: sheet.width,
+        height: sheet.height,
+        base64: sheet.buffer.toString("base64"),
+        region: "contact_sheet",
+        hoverSlots: action.hoverSlots,
+        missingTextureDetected: mt2.detected
+      };
+    }
+    const shot = await client.rpc.call("capture", {
+      hideHud: action.hideHud,
+      hideHand: action.hideHand,
+      region: action.region,
+      settleTicks: 2
+    });
+    const fullFrameBuf = Buffer.from(shot.base64, "base64");
+    let pngBuf = fullFrameBuf;
+    let width = shot.width;
+    let height = shot.height;
+    let cropBox = void 0;
+    if (action.region !== "full" && shot.regions?.[action.region]) {
+      const cropped = await cropRegion(pngBuf, shot.regions[action.region], {
+        padding: action.padding ?? 16
+      });
+      pngBuf = cropped.buffer;
+      width = cropped.width;
+      height = cropped.height;
+      cropBox = cropped.box;
+    }
+    await fsp12.writeFile(outPath, pngBuf);
+    const mt = action.checkMissingTextures ? await detectMissingTexture(pngBuf) : { detected: false };
+    let overlayPath;
+    let overlayBase64;
+    if (action.overlay === "slot_indices") {
+      const state = await client.rpc.call("get_state", {});
+      if (state.screen && state.screen.isContainer) {
+        const overlayBuf = await renderSlotOverlay(pngBuf, state.screen, {
+          guiScale: shot.guiScale ?? state.guiScale ?? 1,
+          cropOrigin: normalizeCropOrigin(cropBox)
+        });
+        overlayPath = path14.join(outDir, `${baseName}.overlay.png`);
+        await fsp12.writeFile(overlayPath, overlayBuf);
+        overlayBase64 = overlayBuf.toString("base64");
+      }
+    }
+    let cardPath;
+    let cardBase64;
+    if (action.showcaseCard) {
+      const card = await renderShowcaseCard(pngBuf, {
+        backdrop: action.showcaseCard.backdrop,
+        worldBackdropPng: action.showcaseCard.backdrop === "blurred_world" ? fullFrameBuf : void 0,
+        title: action.showcaseCard.title,
+        subtitle: action.showcaseCard.subtitle,
+        padding: action.showcaseCard.padding
+      });
+      cardPath = path14.join(outDir, `${baseName}.card.png`);
+      await fsp12.writeFile(cardPath, card.buffer);
+      cardBase64 = card.buffer.toString("base64");
+    }
+    return {
+      name: action.name,
+      path: outPath,
+      overlayPath,
+      cardPath,
+      width,
+      height,
+      base64: pngBuf.toString("base64"),
+      overlayBase64,
+      cardBase64,
+      region: action.region,
+      missingTextureDetected: mt.detected
+    };
+  }
+  async stop() {
+    await Promise.allSettled([this.client?.stop(), this.server?.stop()]);
+    this.client = null;
+    this.server = null;
+  }
+  assertReady() {
+    if (!this.isActive) {
+      throw new Error("Spyglass session is not active. Call spyglass_session(action='start') first.");
+    }
+  }
+};
+
+// packages/mcp/dist/shotfile.js
+import fs7 from "node:fs";
+import fsp13 from "node:fs/promises";
+import path15 from "node:path";
+import YAML from "yaml";
+import { z as z4 } from "zod";
+var SceneAssertSchema = z4.object({
+  noServerErrors: z4.boolean().default(true),
+  noLeakedMiniMessage: z4.boolean().default(true),
+  noUnparsedPlaceholders: z4.boolean().default(true),
+  noMissingTextures: z4.boolean().default(true),
+  expectLintCodes: z4.array(z4.string()).optional(),
+  baseline: z4.object({
+    maxDiffPercent: z4.number().min(0).max(100).default(1),
+    pixelThreshold: z4.number().int().min(0).max(255).default(12)
+  }).optional()
+});
+var SceneSchema = z4.object({
+  name: z4.string().min(1),
+  op: z4.boolean().optional(),
+  actions: z4.array(RunActionSchema).min(1),
+  assert: SceneAssertSchema.optional()
+});
+var ShotfileSchema = z4.object({
+  mcVersion: z4.string().default(DEFAULT_MC_VERSION),
+  loader: z4.enum(["paper", "fabric", "neoforge"]).default("paper"),
+  profile: z4.enum(["verify", "showcase"]).default("verify"),
+  shaders: z4.boolean().default(false),
+  shaderPack: z4.string().min(1).optional(),
+  resourcePacks: z4.array(z4.string()).default([]),
+  plugin: z4.string().min(1).optional(),
+  extraPlugins: z4.array(z4.string()).default([]),
+  mod: z4.string().min(1).optional(),
+  mods: z4.array(z4.string()).default([]),
+  worldName: z4.string().min(1).default("spyglass_test"),
+  worldType: z4.enum(["flat", "normal"]).default("flat"),
+  outputDir: z4.string().default(".spyglass/output"),
+  baselinesDir: z4.string().default(".spyglass/baselines"),
+  resetWorld: z4.boolean().default(false),
+  scenes: z4.array(SceneSchema).min(1)
+}).superRefine((cfg, ctx) => {
+  if (cfg.loader === "paper" && !cfg.plugin) {
+    ctx.addIssue({
+      code: z4.ZodIssueCode.custom,
+      path: ["plugin"],
+      message: 'Shotfile with loader "paper" must specify "plugin".'
+    });
+  }
+});
+async function loadShotfile(shotfilePath) {
+  const resolvedPath = path15.resolve(shotfilePath);
+  const raw = await fsp13.readFile(resolvedPath, "utf8");
+  const parsed = YAML.parse(raw);
+  const config = ShotfileSchema.parse(parsed);
+  return { config, baseDir: path15.dirname(resolvedPath), resolvedPath };
+}
+async function runShotfile(shotfilePath, options) {
+  const tStart = Date.now();
+  const { config, baseDir, resolvedPath } = await loadShotfile(shotfilePath);
+  const pluginJars = config.loader === "paper" ? [
+    ...config.plugin ? [path15.resolve(baseDir, config.plugin)] : [],
+    ...config.extraPlugins.map((p) => path15.resolve(baseDir, p))
+  ] : [];
+  const modJars = config.loader !== "paper" ? [
+    ...config.mod ? [path15.resolve(baseDir, config.mod)] : [],
+    ...config.mods.map((m) => path15.resolve(baseDir, m))
+  ] : [];
+  const resourcePacks = config.resourcePacks.map((rp) => path15.resolve(baseDir, rp));
+  const shaderPack = config.shaderPack ? config.shaderPack.startsWith("modrinth:") ? config.shaderPack : path15.resolve(baseDir, config.shaderPack) : void 0;
+  const outputDir = path15.resolve(baseDir, config.outputDir);
+  const baselinesDir = path15.resolve(baseDir, config.baselinesDir);
+  const ownedManager = !options?.manager;
+  const manager = options?.manager ?? new SpyglassSessionManager();
+  try {
+    if (!manager.isActive || manager.activeLoader !== config.loader) {
+      await manager.start({
+        loader: config.loader,
+        pluginJars,
+        modJars,
+        mcVersion: config.mcVersion,
+        profile: config.profile,
+        shaders: config.shaders,
+        shaderPack,
+        resourcePacks,
+        lensModJar: options?.lensModJar,
+        resetWorld: config.resetWorld,
+        worldName: config.worldName,
+        worldType: config.worldType,
+        instanceName: config.profile === "showcase" || shaderPack ? "showcase-shotfile" : "shotfile"
+      });
+    } else if (options?.redeploy) {
+      await manager.deploy({ pluginJars, modJars, resetWorld: config.resetWorld });
+    }
+    const filterSet = options?.onlyScenes?.length ? new Set(options.onlyScenes) : null;
+    const selectedScenes = filterSet ? config.scenes.filter((s) => filterSet.has(s.name)) : config.scenes;
+    const sceneResults = [];
+    for (const scene of selectedScenes) {
+      const sStart = Date.now();
+      const safeScene = scene.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+      const sceneOutDir = path15.join(outputDir, safeScene);
+      const sceneBaselineDir = path15.join(baselinesDir, safeScene);
+      const prefixActions = [];
+      if (config.loader === "paper") {
+        if (scene.op === true) {
+          prefixActions.push({ type: "console", command: `op ${manager.playerUsername}` });
+        } else if (scene.op === false) {
+          prefixActions.push({ type: "console", command: `deop ${manager.playerUsername}` });
+        }
+      }
+      const batch = await manager.runActions([...prefixActions, ...scene.actions], {
+        outputDir: sceneOutDir
+      });
+      const failures = [];
+      const rules = scene.assert ?? SceneAssertSchema.parse({});
+      const foundCodes = new Set(batch.lintFindings.map((f) => f.code));
+      if (rules.expectLintCodes && rules.expectLintCodes.length > 0) {
+        for (const expected of rules.expectLintCodes) {
+          if (!foundCodes.has(expected)) {
+            failures.push(`Expected lint code "${expected}" was not triggered`);
+          }
+        }
+      } else {
+        if (rules.noServerErrors && foundCodes.has("SERVER_ERROR")) {
+          failures.push(`Server errors detected (${batch.serverErrors.length})`);
+        }
+        if (rules.noLeakedMiniMessage && foundCodes.has("LEAKED_MINIMESSAGE")) {
+          failures.push("Leaked raw MiniMessage tag detected");
+        }
+        if (rules.noUnparsedPlaceholders && foundCodes.has("UNPARSED_PLACEHOLDER")) {
+          failures.push("Unparsed PlaceholderAPI token detected");
+        }
+        if (rules.noMissingTextures && foundCodes.has("MISSING_TEXTURE")) {
+          failures.push("Missing texture (magenta/black checkerboard) detected");
+        }
+      }
+      const baselines = [];
+      for (const cap of batch.captures) {
+        const baselinePath = path15.join(sceneBaselineDir, path15.basename(cap.path));
+        if (options?.updateBaselines) {
+          await fsp13.mkdir(sceneBaselineDir, { recursive: true });
+          await fsp13.copyFile(cap.path, baselinePath);
+          baselines.push({
+            captureName: cap.name,
+            status: "updated",
+            baselinePath
+          });
+        } else if (fs7.existsSync(baselinePath)) {
+          const baseBuf = await fsp13.readFile(baselinePath);
+          const actualBuf = Buffer.from(cap.base64, "base64");
+          const diff = await diffImages(baseBuf, actualBuf, {
+            maxDiffPercent: rules.baseline?.maxDiffPercent ?? 1,
+            pixelThreshold: rules.baseline?.pixelThreshold ?? 12,
+            generateHeatmap: true
+          });
+          let heatmapPath;
+          if (!diff.passed && diff.heatmapBuffer) {
+            heatmapPath = cap.path.replace(/\.png$/i, ".diff.png");
+            await fsp13.writeFile(heatmapPath, diff.heatmapBuffer);
+            failures.push(`Visual regression in "${cap.name}": ${diff.diffPercent.toFixed(2)}% pixels changed (max ${rules.baseline?.maxDiffPercent ?? 1}%)`);
+          }
+          baselines.push({
+            captureName: cap.name,
+            status: diff.passed ? "passed" : "failed",
+            baselinePath,
+            diffPercent: diff.diffPercent,
+            similarity: diff.similarity,
+            heatmapPath
+          });
+        } else {
+          baselines.push({
+            captureName: cap.name,
+            status: "no_baseline",
+            baselinePath
+          });
+        }
+      }
+      const sceneResult = {
+        name: scene.name,
+        passed: failures.length === 0,
+        elapsedMs: Date.now() - sStart,
+        captures: batch.captures.map(({ base64: _b, overlayBase64: _ob, cardBase64: _cb, ...meta }) => meta),
+        clips: batch.clips,
+        lintFindings: batch.lintFindings,
+        baselines,
+        failures
+      };
+      sceneResults.push(sceneResult);
+      options?.onSceneComplete?.(sceneResult);
+    }
+    return {
+      shotfilePath: resolvedPath,
+      passed: sceneResults.every((s) => s.passed),
+      elapsedMs: Date.now() - tStart,
+      scenes: sceneResults
+    };
+  } finally {
+    if (ownedManager && !options?.keepSessionOpen) {
+      await manager.stop();
+    }
+  }
+}
+
+// packages/mcp/dist/server.js
+import fsp14 from "node:fs/promises";
+import path16 from "node:path";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z as z5 } from "zod";
+function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
+  const server = new McpServer({
+    name: "spyglass",
+    version: "0.2.0"
+  });
+  server.tool("spyglass_session", "Start, deploy/reload, check status, or stop a local Minecraft 26.3 visual verification session (Paper plugins, Fabric mods, or NeoForge mods).", {
+    action: z5.enum(["start", "deploy", "reload", "status", "stop"]),
+    loader: z5.enum(["paper", "fabric", "neoforge"]).optional().describe("Target loader: 'paper' (default, Paper server + warm Fabric Lens client), 'fabric' (Fabric singleplayer mod), or 'neoforge' (NeoForge singleplayer mod)"),
+    pluginJar: z5.string().optional().describe("Path to the primary plugin JAR (when loader='paper')"),
+    extraPlugins: z5.array(z5.string()).optional().describe("Optional dependency plugin JAR paths (when loader='paper')"),
+    modJar: z5.string().optional().describe("Path to the primary mod JAR (when loader='fabric' or 'neoforge')"),
+    extraMods: z5.array(z5.string()).optional().describe("Optional dependency mod JAR paths (when loader='fabric' or 'neoforge')"),
+    mcVersion: z5.string().optional().describe("Minecraft version (defaults to 26.3)"),
+    profile: z5.enum(["verify", "showcase"]).optional().describe("Runtime profile ('verify' vanilla fast, or 'showcase')"),
+    shaders: z5.boolean().optional().describe("Auto-provision Sodium+Iris 26.3 in showcase profile"),
+    shaderPack: z5.string().optional().describe("Optional Iris shaderpack: local .zip/folder path or 'modrinth:<slug>' (e.g. 'modrinth:bsl-shaders')"),
+    resourcePacks: z5.array(z5.string()).optional().describe("Optional local resource pack .zip or folder paths to mount and enable"),
+    resetWorld: z5.boolean().optional().describe("Reset the test world before starting"),
+    worldName: z5.string().optional().describe("Singleplayer world folder name (when loader='fabric' or 'neoforge')"),
+    worldType: z5.enum(["flat", "normal"]).optional().describe("Singleplayer world generator ('flat' default or 'normal')"),
+    opPlayer: z5.boolean().optional().describe("Whether to op the SpyglassCam test player on Paper (default true)")
+  }, async (args) => {
+    try {
+      switch (args.action) {
+        case "status":
+          return {
+            content: [{ type: "text", text: JSON.stringify(manager.getStatus(), null, 2) }]
+          };
+        case "stop":
+          await manager.stop();
+          return {
+            content: [{ type: "text", text: JSON.stringify({ stopped: true }, null, 2) }]
+          };
+        case "start": {
+          const pluginJars = [
+            ...args.pluginJar ? [args.pluginJar] : [],
+            ...args.extraPlugins ?? []
+          ];
+          const modJars = [
+            ...args.modJar ? [args.modJar] : [],
+            ...args.extraMods ?? []
+          ];
+          const res = await manager.start({
+            loader: args.loader,
+            pluginJars,
+            modJars,
+            mcVersion: args.mcVersion,
+            profile: args.profile,
+            shaders: args.shaders,
+            shaderPack: args.shaderPack,
+            resourcePacks: args.resourcePacks,
+            resetWorld: args.resetWorld,
+            worldName: args.worldName,
+            worldType: args.worldType,
+            opPlayer: args.opPlayer
+          });
+          return {
+            content: [{ type: "text", text: JSON.stringify(res, null, 2) }]
+          };
+        }
+        case "deploy":
+        case "reload": {
+          const pluginJars = args.pluginJar || args.extraPlugins ? [...args.pluginJar ? [args.pluginJar] : [], ...args.extraPlugins ?? []] : void 0;
+          const modJars = args.modJar || args.extraMods ? [...args.modJar ? [args.modJar] : [], ...args.extraMods ?? []] : void 0;
+          const res = await manager.deploy({
+            pluginJars,
+            modJars,
+            resetWorld: args.resetWorld,
+            opPlayer: args.opPlayer
+          });
+          return {
+            content: [{ type: "text", text: JSON.stringify(res, null, 2) }]
+          };
+        }
+      }
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }]
+      };
+    }
+  });
+  server.tool("spyglass_inspect", "Inspect current in-game structured telemetry (open GUI slots & lore, scoreboard, bossbars, title, actionbar, recent chat, nearby display entities, lint findings, and server errors) without taking a screenshot.", {}, async () => {
+    try {
+      const res = await manager.inspect();
+      return {
+        content: [{ type: "text", text: JSON.stringify(res, null, 2) }]
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }]
+      };
+    }
+  });
+  server.tool("spyglass_run", "Execute a batched sequence of commands, waits, GUI slot clicks/hovers, and region, slot-overlay, or tooltip contact-sheet captures in a single round-trip. Returns PNG images alongside automated lint findings, structured telemetry, and server errors.", {
+    actions: z5.array(RunActionSchema).min(1),
+    outputDir: z5.string().optional().describe("Directory to save PNG artifacts (default .spyglass/output)")
+  }, async (args) => {
+    try {
+      const result = await manager.runActions(args.actions, { outputDir: args.outputDir });
+      const content = [];
+      for (const cap of result.captures) {
+        content.push({
+          type: "image",
+          data: cap.base64,
+          mimeType: "image/png"
+        });
+        if (cap.overlayBase64) {
+          content.push({
+            type: "image",
+            data: cap.overlayBase64,
+            mimeType: "image/png"
+          });
+        }
+        if (cap.cardBase64) {
+          content.push({
+            type: "image",
+            data: cap.cardBase64,
+            mimeType: "image/png"
+          });
+        }
+      }
+      const summary = {
+        stepsExecuted: result.stepsExecuted,
+        captures: result.captures.map(({ base64: _b, overlayBase64: _ob, cardBase64: _cb, ...meta }) => meta),
+        clips: result.clips,
+        lintFindings: result.lintFindings,
+        serverErrors: result.serverErrors,
+        state: result.state
+      };
+      content.push({
+        type: "text",
+        text: JSON.stringify(summary, null, 2)
+      });
+      return { content };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }]
+      };
+    }
+  });
+  server.tool("spyglass_diff", "Compare a baseline PNG against an actual PNG, returning diff percentage, similarity score, and a 3-panel Baseline | Actual | Diff Heatmap image.", {
+    baselinePath: z5.string().min(1),
+    actualPath: z5.string().min(1),
+    maxDiffPercent: z5.number().min(0).max(100).optional(),
+    pixelThreshold: z5.number().int().min(0).max(255).optional(),
+    heatmapOutPath: z5.string().optional()
+  }, async (args) => {
+    try {
+      const [baseBuf, actualBuf] = await Promise.all([
+        fsp14.readFile(path16.resolve(args.baselinePath)),
+        fsp14.readFile(path16.resolve(args.actualPath))
+      ]);
+      const diff = await diffImages(baseBuf, actualBuf, {
+        maxDiffPercent: args.maxDiffPercent,
+        pixelThreshold: args.pixelThreshold,
+        generateHeatmap: true
+      });
+      if (args.heatmapOutPath && diff.heatmapBuffer) {
+        const out = path16.resolve(args.heatmapOutPath);
+        await fsp14.mkdir(path16.dirname(out), { recursive: true });
+        await fsp14.writeFile(out, diff.heatmapBuffer);
+      }
+      const content = [];
+      if (diff.heatmapBuffer) {
+        content.push({
+          type: "image",
+          data: diff.heatmapBuffer.toString("base64"),
+          mimeType: "image/png"
+        });
+      }
+      const { heatmapBuffer: _hb, ...stats } = diff;
+      content.push({ type: "text", text: JSON.stringify(stats, null, 2) });
+      return { content };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }]
+      };
+    }
+  });
+  server.tool("spyglass_run_shotfile", "Execute a declarative spyglass.yaml shotfile (all scenes, lint assertions, and golden baseline visual diffs), reusing the active warm session when available.", {
+    shotfilePath: z5.string().min(1),
+    updateBaselines: z5.boolean().optional(),
+    onlyScenes: z5.array(z5.string()).optional(),
+    redeploy: z5.boolean().optional()
+  }, async (args) => {
+    try {
+      const res = await runShotfile(args.shotfilePath, {
+        manager,
+        updateBaselines: args.updateBaselines,
+        keepSessionOpen: true,
+        onlyScenes: args.onlyScenes,
+        redeploy: args.redeploy
+      });
+      return {
+        isError: !res.passed,
+        content: [{ type: "text", text: JSON.stringify(res, null, 2) }]
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }]
+      };
+    }
+  });
+  server.tool("spyglass_showcase", "Generate marketing-ready assets from the active session: a GUI marketing card (with blurred backdrop & title), a framed freecam hero shot on a studio pedestal, or a smooth orbital turntable WebP/GIF/MP4.", {
+    kind: z5.enum(["gui_card", "hero_shot", "orbit_clip"]),
+    name: z5.string().min(1),
+    outputDir: z5.string().optional(),
+    command: z5.string().optional().describe("Optional command to open GUI or spawn showcase feature first"),
+    title: z5.string().optional(),
+    subtitle: z5.string().optional(),
+    backdrop: z5.enum(["blurred_world", "dark_studio", "gradient_slate", "transparent"]).optional(),
+    studioPreset: z5.enum(["pedestal", "plaza", "dark_void"]).optional(),
+    targetDisplay: z5.string().optional(),
+    fov: z5.number().min(15).max(120).optional(),
+    format: z5.enum(["webp", "gif", "mp4"]).optional(),
+    frames: z5.number().int().min(4).max(120).optional(),
+    fps: z5.number().int().min(2).max(30).optional()
+  }, async (args) => {
+    try {
+      const actions = [];
+      if (args.studioPreset) {
+        actions.push({ type: "build_studio", preset: args.studioPreset });
+      }
+      if (args.command) {
+        actions.push({ type: "command", command: args.command });
+        actions.push({ type: "wait", ms: 500 });
+      }
+      if (args.kind === "gui_card") {
+        actions.push({
+          type: "capture",
+          name: args.name,
+          region: "gui",
+          padding: 0,
+          showcaseCard: {
+            backdrop: args.backdrop ?? "blurred_world",
+            title: args.title,
+            subtitle: args.subtitle
+          }
+        });
+      } else if (args.kind === "hero_shot") {
+        actions.push({
+          type: "frame_display",
+          contains: args.targetDisplay,
+          angle: "three_quarter",
+          fov: args.fov ?? 48
+        });
+        actions.push({
+          type: "capture",
+          name: args.name,
+          region: "full",
+          hideHud: true,
+          hideHand: true
+        });
+        actions.push({ type: "reset_camera" });
+      } else {
+        actions.push({
+          type: "record_orbit",
+          name: args.name,
+          targetDisplay: args.targetDisplay,
+          fov: args.fov ?? 48,
+          format: args.format ?? "webp",
+          frames: args.frames ?? 24,
+          fps: args.fps ?? 12,
+          hideHud: true
+        });
+        actions.push({ type: "reset_camera" });
+      }
+      const res = await manager.runActions(actions, { outputDir: args.outputDir });
+      const content = [];
+      for (const cap of res.captures) {
+        const imgB64 = cap.cardBase64 ?? cap.base64;
+        content.push({ type: "image", data: imgB64, mimeType: "image/png" });
+      }
+      content.push({
+        type: "text",
+        text: JSON.stringify({
+          captures: res.captures.map(({ base64: _b, overlayBase64: _o, cardBase64: _c, ...m }) => m),
+          clips: res.clips,
+          serverErrors: res.serverErrors
+        }, null, 2)
+      });
+      return { content };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }]
+      };
+    }
+  });
+  server.tool("spyglass_compare", "Render a publication-ready split-screen or side-by-side comparison showcase card from any two PNG files (e.g. Vanilla vs Shaders, Before vs After, Default vs VIP Rank).", {
+    leftPath: z5.string().min(1).describe("Path to the left / 'Before' PNG"),
+    rightPath: z5.string().min(1).describe("Path to the right / 'After' PNG"),
+    outputPath: z5.string().min(1).describe("Destination path for the rendered comparison PNG"),
+    mode: z5.enum(["split", "side_by_side"]).optional().describe("Layout mode ('split' default or 'side_by_side')"),
+    splitRatio: z5.number().min(0.1).max(0.9).optional().describe("Divider position for split mode (default 0.5)"),
+    leftLabel: z5.string().optional().describe("Pill badge label for left image (default 'Before')"),
+    rightLabel: z5.string().optional().describe("Pill badge label for right image (default 'After')"),
+    title: z5.string().optional(),
+    subtitle: z5.string().optional(),
+    backdrop: z5.enum(["dark_studio", "gradient_slate", "transparent"]).optional(),
+    maxWidth: z5.number().int().min(320).max(3840).optional()
+  }, async (args) => {
+    try {
+      const [leftBuf, rightBuf] = await Promise.all([
+        fsp14.readFile(path16.resolve(args.leftPath)),
+        fsp14.readFile(path16.resolve(args.rightPath))
+      ]);
+      const card = await renderComparisonCard(leftBuf, rightBuf, {
+        mode: args.mode,
+        splitRatio: args.splitRatio,
+        leftLabel: args.leftLabel,
+        rightLabel: args.rightLabel,
+        title: args.title,
+        subtitle: args.subtitle,
+        backdrop: args.backdrop,
+        maxWidth: args.maxWidth
+      });
+      const out = path16.resolve(args.outputPath);
+      await fsp14.mkdir(path16.dirname(out), { recursive: true });
+      await fsp14.writeFile(out, card.buffer);
+      return {
+        content: [
+          { type: "image", data: card.buffer.toString("base64"), mimeType: "image/png" },
+          {
+            type: "text",
+            text: JSON.stringify({ outputPath: out, width: card.width, height: card.height, mode: card.mode }, null, 2)
+          }
+        ]
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }]
+      };
+    }
+  });
+  return { server, manager };
+}
+async function runStdioMcpServer() {
+  const { server, manager } = createSpyglassMcpServer();
+  const cleanup = async () => {
+    await manager.stop();
+    process.exit(0);
+  };
+  process.once("SIGINT", () => void cleanup());
+  process.once("SIGTERM", () => void cleanup());
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+}
+
+// packages/cli/src/index.ts
+function parseFlag(args, flag) {
+  const idx = args.indexOf(flag);
+  if (idx === -1) return void 0;
+  return args[idx + 1];
+}
+function getCallerCwd() {
+  return process.env.INIT_CWD ?? process.cwd();
+}
+function printSceneSummary(scene) {
+  const icon = scene.passed ? "PASS" : "FAIL";
+  console.log(`
+[${icon}] ${scene.name} (${(scene.elapsedMs / 1e3).toFixed(1)}s)`);
+  for (const cap of scene.captures) {
+    const extras = [cap.overlayPath ? "overlay" : "", cap.cardPath ? "card" : ""].filter(Boolean).join(" + ");
+    console.log(`  capture: ${cap.name} (${cap.width}x${cap.height}, ${cap.region}${extras ? ` + ${extras}` : ""}) -> ${cap.path}`);
+    if (cap.cardPath) {
+      console.log(`    card:  ${cap.cardPath}`);
+    }
+  }
+  for (const clip of scene.clips) {
+    console.log(`  clip:    ${clip.name} (${clip.format}, ${clip.frameCount}f @ ${clip.fps}fps, ${(clip.sizeBytes / 1024).toFixed(1)} KB) -> ${clip.path}`);
+  }
+  for (const b of scene.baselines) {
+    if (b.status === "updated") {
+      console.log(`  baseline: ${b.captureName} UPDATED -> ${b.baselinePath}`);
+    } else if (b.status === "passed" || b.status === "failed") {
+      console.log(
+        `  baseline: ${b.captureName} ${b.status.toUpperCase()} (diff=${b.diffPercent?.toFixed(2)}%, sim=${((b.similarity ?? 1) * 100).toFixed(2)}%)${b.heatmapPath ? ` -> ${b.heatmapPath}` : ""}`
+      );
+    }
+  }
+  if (scene.lintFindings.length > 0) {
+    console.log(`  lint (${scene.lintFindings.length}):`);
+    for (const f of scene.lintFindings) {
+      console.log(`    - [${f.code}] ${f.surface}: ${f.message}`);
+    }
+  }
+  if (scene.failures.length > 0) {
+    console.error(`  failures:`);
+    for (const fail of scene.failures) console.error(`    ! ${fail}`);
+  }
+}
+async function cmdDoctor(args) {
+  const mcVersion = parseFlag(args, "--mc") ?? DEFAULT_MC_VERSION;
+  const shouldProvision = args.includes("--provision");
+  const loaderFlag = parseFlag(args, "--loader") ?? "all";
+  if (shouldProvision) {
+    console.log(`Provisioning Spyglass runtime for Minecraft ${mcVersion} (loader=${loaderFlag})...`);
+    const onProgress = (p) => {
+      if (p.stage === "assets" || p.stage === "libraries") {
+        process.stdout.write(`\r  [${p.stage}] ${p.completed}/${p.total}   `);
+        if (p.completed === p.total) process.stdout.write("\n");
+      } else if (p.completed === p.total) {
+        console.log(`  [${p.stage}] ready`);
+      }
+    };
+    if (loaderFlag === "paper" || loaderFlag === "fabric" || loaderFlag === "neoforge") {
+      const res2 = await provisionForLoader(loaderFlag, { mcVersion, onProgress });
+      const clientLoader = loaderFlag === "neoforge" ? "neoforge" : "fabric";
+      let lensStatus = "unavailable";
+      try {
+        const lens = await ensureLensJar(res2.paths, clientLoader, mcVersion);
+        lensStatus = `${lens.source}${lens.releaseTag ? ` (${lens.releaseTag})` : ""} -> ${lens.jarPath}`;
+      } catch (err) {
+        lensStatus = `pending (${err instanceof Error ? err.message : String(err)})`;
+      }
+      console.log(`Provisioned (${loaderFlag}):`);
+      console.log(`  Java:       ${res2.java.rawVersion} (${res2.java.executable})`);
+      console.log(`  Minecraft:  ${res2.minecraft.version}`);
+      if (res2.fabric) console.log(`  Fabric:     loader ${res2.fabric.loaderVersion}, api ${res2.fabric.fabricApiVersion}`);
+      if (res2.neoforge) console.log(`  NeoForge:   ${res2.neoforge.neoForgeVersion}`);
+      if (res2.paper) console.log(`  Paper:      ${res2.paper.mcVersion} build #${res2.paper.build}`);
+      console.log(`  Lens Mod:   ${lensStatus}`);
+      return;
+    }
+    const res = await provisionAll({
+      mcVersion,
+      includeNeoForge: loaderFlag === "all",
+      onProgress
+    });
+    const lensSummary = [];
+    for (const cl of loaderFlag === "all" ? ["fabric", "neoforge"] : ["fabric"]) {
+      try {
+        const lens = await ensureLensJar(res.paths, cl, mcVersion);
+        lensSummary.push(`${cl}=${lens.source}${lens.releaseTag ? `(${lens.releaseTag})` : ""}`);
+      } catch {
+        lensSummary.push(`${cl}=missing`);
+      }
+    }
+    console.log(
+      `Provisioned:
+  Java:       ${res.java.rawVersion} (${res.java.executable})
+  Minecraft:  ${res.minecraft.version}
+  Fabric:     loader ${res.fabric.loaderVersion}, api ${res.fabric.fabricApiVersion}${res.neoforge ? `
+  NeoForge:   ${res.neoforge.neoForgeVersion}` : ""}
+  Paper:      ${res.paper.mcVersion} build #${res.paper.build}
+  Lens Mods:  ${lensSummary.join(", ")}`
+    );
+    return;
+  }
+  const report = await runDoctor({ mcVersion });
+  console.log(`Spyglass Doctor (MC ${report.mcVersion})`);
+  console.log(`  OS:              ${report.platform}/${report.arch}`);
+  console.log(`  Node:            ${report.nodeVersion}`);
+  console.log(`  Cache Root:      ${report.cacheRoot}`);
+  console.log(
+    `  Java ${getRequiredJavaMajor(report.mcVersion)}+:        ${report.java ? `OK (${report.java.rawVersion} via ${report.java.source}: ${report.java.executable})` : "MISSING"}`
+  );
+  console.log(`  Cached MC:       ${report.cached.minecraftClientJar ? "yes" : "no"}`);
+  console.log(`  Cached Fabric:   ${report.cached.fabricApi ? "yes" : "no"}`);
+  console.log(`  Cached NeoForge: ${report.cached.neoforge ? "yes" : "no"}`);
+  console.log(`  Cached Paper:    ${report.cached.paperServerJar ? "yes" : "no"}`);
+  console.log(`  Lens (Fabric):   ${report.cached.fabricLens ?? "auto-fetch on first run"}`);
+  console.log(`  Lens (NeoForge): ${report.cached.neoforgeLens ?? "auto-fetch on first run"}`);
+  if (report.issues.length > 0) {
+    console.error("\nIssues:");
+    for (const issue of report.issues) console.error(`  - ${issue}`);
+    process.exitCode = 1;
+  } else if (!report.cached.minecraftClientJar || !report.cached.fabricApi || !report.cached.neoforge || !report.cached.paperServerJar) {
+    console.log("\nTip: run `spyglass doctor --provision` to pre-download MC 26.3, Fabric, NeoForge, and Paper.");
+  }
+}
+function detectProjectLoader(cwd) {
+  if (fs8.existsSync(path17.join(cwd, "src/main/resources/META-INF/neoforge.mods.toml"))) {
+    return "neoforge";
+  }
+  if (fs8.existsSync(path17.join(cwd, "src/main/resources/fabric.mod.json"))) {
+    return "fabric";
+  }
+  return "paper";
+}
+async function cmdInit(args) {
+  const cwd = getCallerCwd();
+  const target = path17.resolve(cwd, parseFlag(args, "--out") ?? "spyglass.yaml");
+  if (fs8.existsSync(target) && !args.includes("--force")) {
+    throw new Error(`${target} already exists. Pass --force to overwrite.`);
+  }
+  const loaderArg = parseFlag(args, "--loader");
+  const loader = loaderArg === "paper" || loaderArg === "fabric" || loaderArg === "neoforge" ? loaderArg : detectProjectLoader(cwd);
+  let detectedJar = loader === "paper" ? "build/libs/my-plugin-1.0.0.jar" : `build/libs/my-${loader}-mod-1.0.0.jar`;
+  for (const dir of ["build/libs", "target"]) {
+    const absDir = path17.join(cwd, dir);
+    if (!fs8.existsSync(absDir)) continue;
+    const jar = fs8.readdirSync(absDir).find(
+      (f) => f.endsWith(".jar") && !f.endsWith("-sources.jar") && !f.endsWith("-javadoc.jar") && !f.endsWith("-dev.jar")
+    );
+    if (jar) {
+      detectedJar = `${dir}/${jar}`;
+      break;
+    }
+  }
+  const template = loader === "paper" ? `mcVersion: "26.3"
+loader: paper
+plugin: "${detectedJar}"
+outputDir: ".spyglass/output"
+baselinesDir: ".spyglass/baselines"
+
+scenes:
+  - name: main_menu
+    op: true
+    actions:
+      - type: console
+        command: "time set noon"
+      - type: command
+        command: "/menu"
+      - type: wait
+        ms: 500
+      - type: capture
+        name: menu_gui
+        region: gui
+        padding: 0
+        overlay: slot_indices
+      - type: capture
+        name: menu_tooltips
+        region: gui
+        hoverSlots: [11, 13, 15]
+    assert:
+      noServerErrors: true
+      noLeakedMiniMessage: true
+      noUnparsedPlaceholders: true
+      noMissingTextures: true
+      baseline:
+        maxDiffPercent: 1.0
+` : `mcVersion: "26.3"
+loader: ${loader}
+mod: "${detectedJar}"
+worldType: flat
+resetWorld: true
+outputDir: ".spyglass/output"
+baselinesDir: ".spyglass/baselines"
+
+scenes:
+  - name: mod_showcase
+    actions:
+      - type: console
+        command: "time set noon"
+      - type: console
+        command: "weather clear"
+      - type: build_studio
+        preset: pedestal
+        center: { x: 0, y: -60, z: 3 }
+      - type: clear_chat
+      - type: wait
+        ms: 500
+      - type: frame_box
+        min: { x: -3, y: -60, z: 0 }
+        max: { x: 3, y: -57, z: 6 }
+        angle: three_quarter
+        fov: 48
+      - type: capture
+        name: hero_pedestal
+        region: full
+        hideHud: true
+        hideHand: true
+      - type: reset_camera
+    assert:
+      noServerErrors: true
+      noMissingTextures: true
+      baseline:
+        maxDiffPercent: 1.0
+`;
+  await fsp15.mkdir(path17.dirname(target), { recursive: true });
+  await fsp15.writeFile(target, template, "utf8");
+  console.log(`Created Spyglass ${loader} shotfile -> ${target}`);
+  console.log(`Run it with: spyglass run ${path17.relative(cwd, target)}`);
+}
+async function cmdRun(args) {
+  const cwd = getCallerCwd();
+  const positional = args.find((a) => !a.startsWith("-")) ?? "spyglass.yaml";
+  const shotfilePath = path17.resolve(cwd, positional);
+  const updateBaselines = args.includes("--update-baselines");
+  const sceneFilter = parseFlag(args, "--scene");
+  const lensFlag = parseFlag(args, "--lens");
+  console.log(`Running Spyglass shotfile: ${shotfilePath}${updateBaselines ? " (updating baselines)" : ""}`);
+  const result = await runShotfile(shotfilePath, {
+    updateBaselines,
+    onlyScenes: sceneFilter ? sceneFilter.split(",").map((s) => s.trim()) : void 0,
+    lensModJar: lensFlag ? path17.resolve(cwd, lensFlag) : void 0,
+    onSceneComplete: printSceneSummary
+  });
+  const passedCount = result.scenes.filter((s) => s.passed).length;
+  console.log(
+    `
+Summary: ${passedCount}/${result.scenes.length} scenes passed in ${(result.elapsedMs / 1e3).toFixed(1)}s`
+  );
+  if (!result.passed) {
+    process.exitCode = 1;
+  }
+}
+async function cmdWatch(args) {
+  const cwd = getCallerCwd();
+  const positional = args.find((a) => !a.startsWith("-")) ?? "spyglass.yaml";
+  const shotfilePath = path17.resolve(cwd, positional);
+  const { config, baseDir } = await loadShotfile(shotfilePath);
+  const artifactRel = config.loader === "paper" ? config.plugin : config.mod ?? config.mods[0];
+  if (!artifactRel) {
+    throw new Error("watch requires a primary plugin or mod JAR path in the shotfile.");
+  }
+  const artifactPath = path17.resolve(baseDir, artifactRel);
+  const lensFlag = parseFlag(args, "--lens");
+  const manager = new SpyglassSessionManager();
+  let running = false;
+  let queued = false;
+  let debounceTimer = null;
+  const execute = async (redeploy) => {
+    if (running) {
+      queued = true;
+      return;
+    }
+    running = true;
+    try {
+      console.log(
+        `
+[watch] ${redeploy ? `${config.loader === "paper" ? "Plugin" : "Mod"} rebuilt \u2014 redeploying & re-running` : "Starting initial run"}...`
+      );
+      const res = await runShotfile(shotfilePath, {
+        manager,
+        redeploy,
+        keepSessionOpen: true,
+        lensModJar: lensFlag ? path17.resolve(cwd, lensFlag) : void 0,
+        onSceneComplete: printSceneSummary
+      });
+      console.log(`[watch] ${res.passed ? "ALL PASSED" : "FAILURES DETECTED"} \u2014 watching ${artifactPath} (Ctrl+C to stop)`);
+    } catch (err) {
+      console.error(`[watch] Error: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      running = false;
+      if (queued) {
+        queued = false;
+        void execute(true);
+      }
+    }
+  };
+  await execute(false);
+  const watchDir = path17.dirname(artifactPath);
+  const targetFile = path17.basename(artifactPath);
+  const watcher = fs8.watch(watchDir, (_ev, filename) => {
+    if (filename && filename.toString() !== targetFile) return;
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => void execute(true), 600);
+  });
+  await new Promise((resolve) => {
+    const shutdown = async () => {
+      watcher.close();
+      await manager.stop();
+      resolve();
+    };
+    process.once("SIGINT", () => void shutdown());
+    process.once("SIGTERM", () => void shutdown());
+  });
+}
+async function cmdDiff(args) {
+  const cwd = getCallerCwd();
+  const positional = args.filter((a) => !a.startsWith("-"));
+  if (positional.length < 2) {
+    throw new Error("Usage: spyglass diff <baseline.png> <actual.png> [--out diff.png] [--max 0.5]");
+  }
+  const basePath = path17.resolve(cwd, positional[0]);
+  const actualPath = path17.resolve(cwd, positional[1]);
+  const outFlag = parseFlag(args, "--out");
+  const maxFlag = parseFlag(args, "--max");
+  const [baseBuf, actualBuf] = await Promise.all([fsp15.readFile(basePath), fsp15.readFile(actualPath)]);
+  const diff = await diffImages(baseBuf, actualBuf, {
+    maxDiffPercent: maxFlag ? Number.parseFloat(maxFlag) : 0.5,
+    generateHeatmap: Boolean(outFlag)
+  });
+  if (outFlag && diff.heatmapBuffer) {
+    const outPath = path17.resolve(cwd, outFlag);
+    await fsp15.mkdir(path17.dirname(outPath), { recursive: true });
+    await fsp15.writeFile(outPath, diff.heatmapBuffer);
+    console.log(`Saved diff heatmap -> ${outPath}`);
+  }
+  console.log(
+    `Diff: ${diff.passed ? "PASS" : "FAIL"} | changed=${diff.diffPercent.toFixed(3)}% (${diff.diffPixels}/${diff.totalPixels} px) | similarity=${(diff.similarity * 100).toFixed(2)}%`
+  );
+  if (!diff.passed) {
+    process.exitCode = 1;
+  }
+}
+async function cmdCompare(args) {
+  const cwd = getCallerCwd();
+  const positional = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a.startsWith("-")) {
+      if (a === "--out" || a === "--mode" || a === "--split" || a === "--left-label" || a === "--right-label" || a === "--title" || a === "--subtitle" || a === "--backdrop" || a === "--max-width") {
+        i++;
+      }
+      continue;
+    }
+    positional.push(a);
+  }
+  if (positional.length < 2) {
+    throw new Error(
+      'Usage: spyglass compare <left.png> <right.png> --out compare.png [--mode split|side_by_side] [--left-label "Before"] [--right-label "After"] [--title "..."]'
+    );
+  }
+  const leftPath = path17.resolve(cwd, positional[0]);
+  const rightPath = path17.resolve(cwd, positional[1]);
+  const outPath = path17.resolve(cwd, parseFlag(args, "--out") ?? "comparison.png");
+  const modeArg = parseFlag(args, "--mode");
+  const mode = modeArg === "side_by_side" ? "side_by_side" : "split";
+  const splitArg = parseFlag(args, "--split");
+  const backdropArg = parseFlag(args, "--backdrop");
+  const maxWidthArg = parseFlag(args, "--max-width");
+  const [leftBuf, rightBuf] = await Promise.all([fsp15.readFile(leftPath), fsp15.readFile(rightPath)]);
+  const card = await renderComparisonCard(leftBuf, rightBuf, {
+    mode,
+    splitRatio: splitArg ? Number.parseFloat(splitArg) : void 0,
+    leftLabel: parseFlag(args, "--left-label"),
+    rightLabel: parseFlag(args, "--right-label"),
+    title: parseFlag(args, "--title"),
+    subtitle: parseFlag(args, "--subtitle"),
+    backdrop: backdropArg === "dark_studio" || backdropArg === "transparent" ? backdropArg : "gradient_slate",
+    maxWidth: maxWidthArg ? Number.parseInt(maxWidthArg, 10) : void 0
+  });
+  await fsp15.mkdir(path17.dirname(outPath), { recursive: true });
+  await fsp15.writeFile(outPath, card.buffer);
+  console.log(`Saved ${card.mode} comparison card (${card.width}x${card.height}) -> ${outPath}`);
+}
+async function cmdSmoke(args) {
+  const cwd = getCallerCwd();
+  const mcVersion = parseFlag(args, "--mc") ?? DEFAULT_MC_VERSION;
+  const lensFlag = parseFlag(args, "--lens");
+  const lensJar = (await ensureLensJar(getSpyglassPaths(), "fabric", mcVersion, {
+    overridePath: lensFlag ? path17.resolve(cwd, lensFlag) : void 0
+  })).jarPath;
+  const pluginJar = path17.resolve(
+    cwd,
+    parseFlag(args, "--plugin") ?? "fixtures/demo-plugin/build/libs/spyglass-demo-plugin-0.1.0.jar"
+  );
+  const outDir = path17.resolve(cwd, parseFlag(args, "--out") ?? ".spyglass/smoke");
+  const testReconnect = !args.includes("--no-reconnect");
+  await fsp15.access(lensJar);
+  await fsp15.access(pluginJar);
+  await fsp15.mkdir(outDir, { recursive: true });
+  const env = await provisionAll({ mcVersion });
+  const server = await ManagedPaperServer.create({
+    java: env.java,
+    paperJar: env.paper.jarPath,
+    workDir: path17.join(env.paths.instancesDir, "smoke-paper"),
+    pluginJars: [pluginJar]
+  });
+  const client = await ManagedMinecraftClient.create({
+    paths: env.paths,
+    java: env.java,
+    minecraft: env.minecraft,
+    fabric: env.fabric,
+    lensModJar: lensJar,
+    instanceName: "smoke-client"
+  });
+  try {
+    await Promise.all([server.start(), client.start()]);
+    await client.rpc.call("connect", { host: "127.0.0.1", port: server.port, timeoutMs: 3e4 }, 35e3);
+    server.sendCommand("op SpyglassCam");
+    await client.rpc.call("wait_ready", { settleFrames: 5, timeoutMs: 2e4 }, 25e3);
+    await client.rpc.call("send_command", { command: "/spyglassdemo shop" });
+    await new Promise((r) => setTimeout(r, 800));
+    const shot = await client.rpc.call("capture", {});
+    await fsp15.writeFile(path17.join(outDir, "shop.png"), Buffer.from(shot.base64, "base64"));
+    if (testReconnect) {
+      await client.rpc.call("disconnect", {});
+      await server.restart([pluginJar]);
+      await client.rpc.call("connect", { host: "127.0.0.1", port: server.port, timeoutMs: 3e4 }, 35e3);
+    }
+    console.log(`M0 smoke test PASSED (server errors: ${server.capturedErrors.length})`);
+  } finally {
+    await Promise.allSettled([client.stop(), server.stop()]);
+  }
+}
+async function cmdSmokeM1(args) {
+  const cwd = getCallerCwd();
+  const mcVersion = parseFlag(args, "--mc") ?? DEFAULT_MC_VERSION;
+  const lensFlag = parseFlag(args, "--lens");
+  const lensJar = (await ensureLensJar(getSpyglassPaths(), "fabric", mcVersion, {
+    overridePath: lensFlag ? path17.resolve(cwd, lensFlag) : void 0
+  })).jarPath;
+  const pluginJar = path17.resolve(
+    cwd,
+    parseFlag(args, "--plugin") ?? "fixtures/demo-plugin/build/libs/spyglass-demo-plugin-0.1.0.jar"
+  );
+  const outDir = path17.resolve(cwd, parseFlag(args, "--out") ?? ".spyglass/smoke-m1");
+  const manager = new SpyglassSessionManager();
+  try {
+    await manager.start({
+      pluginJars: [pluginJar],
+      mcVersion,
+      lensModJar: lensJar,
+      instanceName: "smoke-m1"
+    });
+    const shopBatch = await manager.runActions(
+      [
+        { type: "console", command: "time set noon" },
+        { type: "command", command: "/spyglassdemo shop" },
+        { type: "wait", ms: 500 },
+        { type: "capture", name: "shop_gui", region: "gui", padding: 16, hideHud: false, overlay: "slot_indices", checkMissingTextures: true },
+        { type: "capture", name: "shop_tooltips", region: "gui", hoverSlots: [11, 13, 15], hideHud: false, overlay: "none", checkMissingTextures: true }
+      ],
+      { outputDir: outDir }
+    );
+    await manager.runActions(
+      [
+        { type: "click_slot", slot: 11, button: "left" },
+        { type: "wait", ms: 600 },
+        { type: "capture", name: "purchase_feedback", region: "full", hideHud: false, overlay: "none", checkMissingTextures: true },
+        { type: "console", command: "title SpyglassCam clear" },
+        { type: "command", command: "/spyglassdemo scoreboard" },
+        { type: "command", command: "/spyglassdemo hologram" },
+        { type: "wait", ms: 700 },
+        { type: "capture", name: "world_hologram_scoreboard", region: "full", hideHud: false, overlay: "none", checkMissingTextures: true }
+      ],
+      { outputDir: outDir }
+    );
+    console.log(`M1 smoke test PASSED (captures=${shopBatch.captures.length + 2}, lint=${shopBatch.lintFindings.length})`);
+  } finally {
+    await manager.stop();
+  }
+}
+async function cmdSmokeMod(loader, args) {
+  const cwd = getCallerCwd();
+  const mcVersion = parseFlag(args, "--mc") ?? DEFAULT_MC_VERSION;
+  const lensFlag = parseFlag(args, "--lens");
+  const modFlag = parseFlag(args, "--mod");
+  const outDir = path17.resolve(cwd, parseFlag(args, "--out") ?? `.spyglass/smoke-${loader}`);
+  const manager = new SpyglassSessionManager();
+  try {
+    const startRes = await manager.start({
+      loader,
+      modJars: modFlag ? [path17.resolve(cwd, modFlag)] : [],
+      mcVersion,
+      lensModJar: lensFlag ? path17.resolve(cwd, lensFlag) : void 0,
+      resetWorld: true,
+      worldType: "flat",
+      instanceName: `smoke-${loader}`
+    });
+    const batch = await manager.runActions(
+      [
+        { type: "console", command: "time set noon" },
+        { type: "console", command: "weather clear" },
+        { type: "build_studio", preset: "pedestal", center: { x: 0, y: -60, z: 3 } },
+        { type: "console", command: "setblock 0 -59 3 beacon" },
+        { type: "clear_chat" },
+        { type: "wait", ms: 600 },
+        {
+          type: "frame_box",
+          min: { x: -3, y: -60, z: 0 },
+          max: { x: 3, y: -57, z: 6 },
+          angle: "three_quarter",
+          fov: 48
+        },
+        { type: "capture", name: `${loader}_studio_hero`, region: "full", hideHud: true, hideHand: true },
+        { type: "reset_camera" }
+      ],
+      { outputDir: outDir }
+    );
+    console.log(
+      `${loader} smoke test PASSED (world=${startRes.worldName}, startup=${startRes.startupSeconds}s, captures=${batch.captures.length}, errors=${batch.serverErrors.length}, lint=${batch.lintFindings.length})`
+    );
+    for (const c of batch.captures) {
+      console.log(`  capture -> ${c.path}`);
+    }
+  } finally {
+    await manager.stop();
+  }
+}
+async function main() {
+  const [cmd, ...args] = process.argv.slice(2);
+  switch (cmd) {
+    case "doctor":
+      await cmdDoctor(args);
+      break;
+    case "init":
+      await cmdInit(args);
+      break;
+    case "run":
+      await cmdRun(args);
+      break;
+    case "watch":
+      await cmdWatch(args);
+      break;
+    case "diff":
+      await cmdDiff(args);
+      break;
+    case "compare":
+      await cmdCompare(args);
+      break;
+    case "smoke":
+      await cmdSmoke(args);
+      break;
+    case "smoke-m1":
+      await cmdSmokeM1(args);
+      break;
+    case "smoke-fabric":
+      await cmdSmokeMod("fabric", args);
+      break;
+    case "smoke-neoforge":
+      await cmdSmokeMod("neoforge", args);
+      break;
+    case "mcp":
+      await runStdioMcpServer();
+      break;
+    case "help":
+    case "--help":
+    case "-h":
+    case void 0:
+      console.log(`spyglass <command>
+
+Commands:
+  doctor   [--mc 26.3] [--provision] [--loader paper|fabric|neoforge|all]
+                                                 Check toolchain & provision MC 26.3 / Fabric / NeoForge / Paper
+  init     [--loader paper|fabric|neoforge] [--out spyglass.yaml] [--force]
+                                                 Scaffold a starter spyglass.yaml shotfile
+  run      <shotfile.yaml> [--update-baselines]  Run declarative scenes, linters, and visual diffs
+  watch    <shotfile.yaml>                       Keep session alive and re-run on plugin/mod rebuild
+  diff     <base.png> <actual.png> [--out p.png] Compare two screenshots and emit a diff heatmap
+  compare  <left.png> <right.png> --out c.png    Render a split-screen or side-by-side showcase card
+  mcp                                            Start Spyglass MCP server over stdio
+  smoke / smoke-m1 / smoke-fabric / smoke-neoforge
+                                                 Run built-in end-to-end verification tests`);
+      break;
+    default:
+      console.error(`Unknown command: ${cmd}`);
+      process.exitCode = 1;
+  }
+}
+main().catch((err) => {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exit(1);
+});

@@ -3,6 +3,7 @@ import path from "node:path";
 
 export const DEFAULT_MC_VERSION = "26.3";
 export const SUPPORTED_MC_VERSIONS = ["26.3", "1.21.4"] as const;
+export const SPYGLASS_GITHUB_REPO = "Skullmc1/Spyglass";
 export const MIN_JAVA_MAJOR = 25;
 
 export interface JavaVersionRange {
@@ -39,6 +40,7 @@ export interface SpyglassPaths {
   assetsDir: string;
   nativesDir: string;
   modsCacheDir: string;
+  lensDir: string;
   paperDir: string;
   neoforgeDir: string;
   instancesDir: string;
@@ -58,6 +60,7 @@ export function getSpyglassPaths(customRoot?: string): SpyglassPaths {
     assetsDir: path.join(minecraftDir, "assets"),
     nativesDir: path.join(minecraftDir, "natives"),
     modsCacheDir: path.join(minecraftDir, "mods"),
+    lensDir: path.join(root, "lens"),
     paperDir: path.join(root, "paper"),
     neoforgeDir: path.join(root, "neoforge"),
     instancesDir: path.join(root, "instances"),

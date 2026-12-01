@@ -122,6 +122,208 @@ export async function renderShowcaseCard(
   return { buffer, width: cardW, height: cardH };
 }
 
+export type ComparisonMode = "split" | "side_by_side";
+
+export interface ComparisonCardOptions {
+  mode?: ComparisonMode;
+  splitRatio?: number;
+  leftLabel?: string;
+  rightLabel?: string;
+  title?: string;
+  subtitle?: string;
+  backdrop?: Exclude<ShowcaseBackdrop, "blurred_world">;
+  padding?: number;
+  maxWidth?: number;
+}
+
+export interface ComparisonCardResult {
+  buffer: Buffer;
+  width: number;
+  height: number;
+  mode: ComparisonMode;
+}
+
+function buildBackdropBuffer(
+  width: number,
+  height: number,
+  backdrop: Exclude<ShowcaseBackdrop, "blurred_world">,
+): sharp.Sharp {
+  if (backdrop === "transparent") {
+    return sharp({
+      create: { width, height, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+    });
+  }
+  if (backdrop === "dark_studio") {
+    return sharp({
+      create: { width, height, channels: 4, background: { r: 15, g: 23, b: 42, alpha: 1 } },
+    });
+  }
+  const gradSvg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#0f172a"/>
+        <stop offset="50%" stop-color="#1e293b"/>
+        <stop offset="100%" stop-color="#1e1b4b"/>
+      </linearGradient>
+    </defs>
+    <rect width="${width}" height="${height}" fill="url(#bg)"/>
+  </svg>`;
+  return sharp(Buffer.from(gradSvg, "utf8"));
+}
+
+function badgeSvg(
+  label: string,
+  x: number,
+  y: number,
+  align: "left" | "right",
+  accentColor: string,
+): string {
+  const approxW = Math.max(76, Math.round(label.length * 8.4 + 28));
+  const h = 28;
+  const rx = align === "right" ? x - approxW : x;
+  return `
+    <g>
+      <rect x="${rx}" y="${y}" width="${approxW}" height="${h}" rx="14" fill="rgba(2,6,23,0.82)" stroke="${accentColor}" stroke-width="1.4"/>
+      <circle cx="${rx + 12}" cy="${y + h / 2}" r="4" fill="${accentColor}"/>
+      <text x="${rx + 22}" y="${y + 19}" font-family="'Segoe UI', system-ui, sans-serif" font-size="13" font-weight="700" fill="#f8fafc">${escapeXml(label)}</text>
+    </g>`;
+}
+
+/**
+ * Renders a publication-ready side-by-side or split-screen comparison graphic
+ * (e.g. Vanilla vs BSL Shaders, Before vs After, Default vs VIP Rank).
+ */
+export async function renderComparisonCard(
+  leftPng: Buffer,
+  rightPng: Buffer,
+  options?: ComparisonCardOptions,
+): Promise<ComparisonCardResult> {
+  const mode: ComparisonMode = options?.mode ?? "split";
+  const backdrop = options?.backdrop ?? "gradient_slate";
+  const padding = options?.padding ?? 36;
+  const leftLabel = options?.leftLabel ?? "Before";
+  const rightLabel = options?.rightLabel ?? "After";
+  const hasHeader = Boolean(options?.title || options?.subtitle);
+  const headerH = hasHeader ? (options?.subtitle ? 68 : 44) : 0;
+
+  const [lMeta, rMeta] = await Promise.all([sharp(leftPng).metadata(), sharp(rightPng).metadata()]);
+  let frameW = Math.max(lMeta.width ?? 1, rMeta.width ?? 1);
+  let frameH = Math.max(lMeta.height ?? 1, rMeta.height ?? 1);
+
+  if (options?.maxWidth) {
+    const targetSingleW =
+      mode === "side_by_side"
+        ? Math.max(160, Math.floor((options.maxWidth - padding * 2 - 20) / 2))
+        : Math.max(160, options.maxWidth - padding * 2);
+    if (frameW > targetSingleW) {
+      const scale = targetSingleW / frameW;
+      frameW = Math.max(16, Math.round(frameW * scale));
+      frameH = Math.max(16, Math.round(frameH * scale));
+    }
+  }
+
+  const [normLeft, normRight] = await Promise.all([
+    sharp(leftPng).resize(frameW, frameH, { fit: "cover" }).png().toBuffer(),
+    sharp(rightPng).resize(frameW, frameH, { fit: "cover" }).png().toBuffer(),
+  ]);
+
+  const gap = 20;
+  const contentW = mode === "side_by_side" ? frameW * 2 + gap : frameW;
+  const cardW = contentW + padding * 2;
+  const cardH = frameH + padding * 2 + headerH;
+
+  const headerParts: string[] = [];
+  if (options?.title) {
+    headerParts.push(
+      `<text x="${cardW / 2}" y="${padding + 20}" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="24" font-weight="700" fill="#f8fafc">${escapeXml(options.title)}</text>`,
+    );
+  }
+  if (options?.subtitle) {
+    headerParts.push(
+      `<text x="${cardW / 2}" y="${padding + 44}" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="14" font-weight="500" fill="#cbd5e1">${escapeXml(options.subtitle)}</text>`,
+    );
+  }
+
+  const topY = padding + headerH;
+  const base = buildBackdropBuffer(cardW, cardH, backdrop);
+
+  if (mode === "side_by_side") {
+    const leftX = padding;
+    const rightX = padding + frameW + gap;
+    const chromeSvg = `<svg width="${cardW}" height="${cardH}" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <filter id="shadow" x="-15%" y="-15%" width="130%" height="130%">
+          <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000000" flood-opacity="0.5"/>
+        </filter>
+      </defs>
+      <rect x="${leftX - 2}" y="${topY - 2}" width="${frameW + 4}" height="${frameH + 4}" rx="8" fill="#020617" filter="url(#shadow)" stroke="rgba(255,255,255,0.16)" stroke-width="1.5"/>
+      <rect x="${rightX - 2}" y="${topY - 2}" width="${frameW + 4}" height="${frameH + 4}" rx="8" fill="#020617" filter="url(#shadow)" stroke="rgba(255,255,255,0.16)" stroke-width="1.5"/>
+      ${headerParts.join("\n")}
+    </svg>`;
+    const badgesSvg = `<svg width="${cardW}" height="${cardH}" xmlns="http://www.w3.org/2000/svg">
+      ${badgeSvg(leftLabel, leftX + 14, topY + 14, "left", "#38bdf8")}
+      ${badgeSvg(rightLabel, rightX + 14, topY + 14, "left", "#34d399")}
+    </svg>`;
+
+    const buffer = await base
+      .composite([
+        { input: Buffer.from(chromeSvg, "utf8"), left: 0, top: 0 },
+        { input: normLeft, left: leftX, top: topY },
+        { input: normRight, left: rightX, top: topY },
+        { input: Buffer.from(badgesSvg, "utf8"), left: 0, top: 0 },
+      ])
+      .png()
+      .toBuffer();
+
+    return { buffer, width: cardW, height: cardH, mode };
+  }
+
+  // Split-screen mode
+  const ratio = Math.max(0.1, Math.min(0.9, options?.splitRatio ?? 0.5));
+  const splitX = Math.max(1, Math.min(frameW - 1, Math.round(frameW * ratio)));
+  const rightWidth = frameW - splitX;
+
+  const rightSlice = await sharp(normRight)
+    .extract({ left: splitX, top: 0, width: rightWidth, height: frameH })
+    .png()
+    .toBuffer();
+
+  const frameX = padding;
+  const dividerX = frameX + splitX;
+  const handleY = topY + Math.round(frameH / 2);
+
+  const chromeSvg = `<svg width="${cardW}" height="${cardH}" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <filter id="shadow" x="-15%" y="-15%" width="130%" height="130%">
+        <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.55"/>
+      </filter>
+    </defs>
+    <rect x="${frameX - 2}" y="${topY - 2}" width="${frameW + 4}" height="${frameH + 4}" rx="8" fill="#020617" filter="url(#shadow)" stroke="rgba(255,255,255,0.18)" stroke-width="1.5"/>
+    ${headerParts.join("\n")}
+  </svg>`;
+
+  const overlaySvg = `<svg width="${cardW}" height="${cardH}" xmlns="http://www.w3.org/2000/svg">
+    <line x1="${dividerX}" y1="${topY}" x2="${dividerX}" y2="${topY + frameH}" stroke="#ffffff" stroke-width="2.5" stroke-opacity="0.92"/>
+    <circle cx="${dividerX}" cy="${handleY}" r="16" fill="rgba(2,6,23,0.86)" stroke="#ffffff" stroke-width="2"/>
+    <path d="M ${dividerX - 6} ${handleY} L ${dividerX - 2} ${handleY - 4} L ${dividerX - 2} ${handleY + 4} Z" fill="#ffffff"/>
+    <path d="M ${dividerX + 6} ${handleY} L ${dividerX + 2} ${handleY - 4} L ${dividerX + 2} ${handleY + 4} Z" fill="#ffffff"/>
+    ${badgeSvg(leftLabel, frameX + 14, topY + 14, "left", "#38bdf8")}
+    ${badgeSvg(rightLabel, frameX + frameW - 14, topY + 14, "right", "#34d399")}
+  </svg>`;
+
+  const buffer = await base
+    .composite([
+      { input: Buffer.from(chromeSvg, "utf8"), left: 0, top: 0 },
+      { input: normLeft, left: frameX, top: topY },
+      { input: rightSlice, left: dividerX, top: topY },
+      { input: Buffer.from(overlaySvg, "utf8"), left: 0, top: 0 },
+    ])
+    .png()
+    .toBuffer();
+
+  return { buffer, width: cardW, height: cardH, mode };
+}
+
 export type MotionFormat = "webp" | "gif" | "mp4";
 
 export interface EncodeAnimationOptions {

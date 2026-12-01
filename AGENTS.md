@@ -10,23 +10,36 @@ This guide is for AI coding agents (Antigravity, Claude Code, Cursor, Codex, Ope
 
 ### 1. Registering the Spyglass MCP Server
 
-Ensure Spyglass is built once (`pnpm install && pnpm build`, `./mods/lens/gradlew -p mods/lens build`, and `./mods/lens-neoforge/gradlew -p mods/lens-neoforge build` for NeoForge), then register the stdio MCP server:
+Zero-config (auto-fetches prebuilt Lens JARs with SHA-256 verification from GitHub Releases into `~/.spyglass/lens/`):
+
+```json
+{
+  "mcpServers": {
+    "spyglass": {
+      "command": "npx",
+      "args": ["--yes", "github:Skullmc1/Spyglass", "mcp"]
+    }
+  }
+}
+```
+
+Or from a local clone (`pnpm install && pnpm build`):
 
 ```json
 {
   "mcpServers": {
     "spyglass": {
       "command": "node",
-      "args": ["<PATH_TO_SPYGLASS>/packages/cli/dist/index.js", "mcp"]
+      "args": ["<PATH_TO_SPYGLASS>/bin/spyglass.mjs", "mcp"]
     }
   }
 }
 ```
 
-Alternatively, invoke the CLI directly from any plugin repository:
+Alternatively, invoke the CLI directly from any plugin or mod repository:
 
 ```bash
-node <PATH_TO_SPYGLASS>/packages/cli/dist/index.js run spyglass.yaml
+npx --yes github:Skullmc1/Spyglass run spyglass.yaml
 ```
 
 ### 2. Recommended AI Visual Verification Loop
@@ -109,6 +122,9 @@ Supported `actions` entries:
 | `reset_camera` | — | Return camera to normal first-person player view |
 | `build_studio` | `preset?: "pedestal"\|"plaza"\|"dark_void"`, `center?: {x,y,z}` | Build an instant scenic showcase stage via server blocks |
 | `record_orbit` | `name, center?, targetDisplay?, radius?, heightOffset?, startAngleDeg?, sweepDeg?, frames?, fps?, fov?, hideHud?, format: "webp"\|"gif"\|"mp4", maxWidth?` | Capture an orbital freecam animation via `ffmpeg` |
+| `record_path` | `name, keyframes: [{x,y,z,lookAt?,yaw?,pitch?,fov?}], lookAt?, targetDisplay?, frames?, fps?, fov?, easing?, interpolation?, closed?, timeSweep?: {startTick, endTick}, hideHud?, format, maxWidth?` | Capture a smooth Catmull-Rom/linear keyframe camera flythrough (with optional sunrise-to-sunset `timeSweep`) |
+| `record_clip` | `name, actions: [...], fps?, format?, maxWidth?, hideHud?, hideHand?, region?: "full"\|"gui", leadInFrames?, framesPerStep?, holdEndFrames?` | Record a live interactive action sequence (GUI flows, clicks, hovers, particles) into WebP/GIF/MP4 |
+| `compare_card` | `name, left, right, mode?: "split"\|"side_by_side", splitRatio?, leftLabel?, rightLabel?, title?, subtitle?, backdrop?, maxWidth?` | Render a split-screen or side-by-side comparison showcase card from two captures or PNG file paths |
 | `capture` | `name, region?, padding?, hideHud?, hideHand?, hoverSlots?, hoverShift?, overlay?: "none"\|"slot_indices", checkMissingTextures?, showcaseCard?` | Capture a PNG (`full`, `gui`, `chat`, `scoreboard`, `hotbar`, `title`, `actionbar`), optional `slot_indices` overlay, optional `hoverSlots` contact sheet (with optional `hoverShift: true`), and/or optional `showcaseCard` |
 
 #### `spyglass_inspect`
@@ -116,6 +132,9 @@ Returns live `ClientState` (`player`, `screen` with slots/lore/model data, `scor
 
 #### `spyglass_diff`
 Compares `baselinePath` vs `actualPath`, returning `passed`, `diffPercent`, `similarity`, and a 3-panel `Baseline | Actual | Diff Heatmap` image.
+
+#### `spyglass_compare`
+Renders a publication-ready `split` or `side_by_side` comparison card from any two PNG files (`leftPath`, `rightPath`, `outputPath`, `leftLabel`, `rightLabel`, `title`, `subtitle`).
 
 #### `spyglass_run_shotfile`
 Executes a declarative `spyglass.yaml` file (reusing the active warm session if running).

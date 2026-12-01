@@ -1,9 +1,15 @@
+import fsp from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildIrisProperties,
+  ensureLensJar,
   evaluateRules,
+  findCachedLensJar,
+  getCanonicalLensAssetName,
   getRequiredJavaMajor,
+  getSpyglassPaths,
   mavenCoordToPath,
   mergeClasspath,
   offlinePlayerUuid,
@@ -107,5 +113,31 @@ describe("@spyglass/runtime", () => {
     expect(getRequiredJavaMajor("26.3")).toBe(25);
     expect(getRequiredJavaMajor("1.21.4")).toBe(21);
     expect(getRequiredJavaMajor("1.20.4")).toBe(17);
+  });
+
+  it("computes canonical Lens asset names and resolves cached/override Lens JARs", async () => {
+    expect(getCanonicalLensAssetName("fabric", "26.3")).toBe("spyglass-lens-fabric-26.3.jar");
+    expect(getCanonicalLensAssetName("neoforge", "1.21.4")).toBe("spyglass-lens-neoforge-1.21.4.jar");
+
+    const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "spyglass-lens-cache-"));
+    try {
+      const paths = getSpyglassPaths(tmpRoot);
+      const fakeJar = path.join(paths.lensDir, "v0.2.0", "spyglass-lens-fabric-26.3.jar");
+      await fsp.mkdir(path.dirname(fakeJar), { recursive: true });
+      await fsp.writeFile(fakeJar, Buffer.from("PK\x03\x04dummy-jar"));
+
+      const cached = findCachedLensJar(paths, "fabric", "26.3");
+      expect(cached?.jarPath).toBe(fakeJar);
+      expect(cached?.releaseTag).toBe("v0.2.0");
+
+      const resolvedCached = await ensureLensJar(paths, "fabric", "26.3", { preferRelease: true });
+      expect(resolvedCached.source).toBe("release_cache");
+      expect(resolvedCached.jarPath).toBe(fakeJar);
+
+      const resolvedOverride = await ensureLensJar(paths, "fabric", "26.3", { overridePath: fakeJar });
+      expect(resolvedOverride.source).toBe("override");
+    } finally {
+      await fsp.rm(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

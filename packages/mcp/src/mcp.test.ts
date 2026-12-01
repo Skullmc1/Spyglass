@@ -17,6 +17,40 @@ describe("@spyglass/mcp", () => {
       { type: "click_widget", label: "Search" },
       { type: "press_key", key: "escape" },
       { type: "wait_for", event: "title", contains: "PURCHASED" },
+      {
+        type: "record_path",
+        name: "cinematic_flythrough",
+        keyframes: [
+          { x: -4, y: -58, z: -2, fov: 56 },
+          { x: 0, y: -56, z: -4, fov: 46 },
+          { x: 4, y: -58, z: 0, fov: 42 },
+        ],
+        lookAt: { x: 0, y: -59, z: 3 },
+        timeSweep: { startTick: 500, endTick: 12500 },
+        frames: 24,
+        fps: 12,
+        format: "webp",
+      },
+      {
+        type: "record_clip",
+        name: "shop_interaction_clip",
+        fps: 10,
+        actions: [
+          { type: "command", command: "/spyglassdemo shop" },
+          { type: "wait", ms: 400 },
+          { type: "hover_slot", slot: 11 },
+          { type: "click_slot", slot: 11 },
+        ],
+      },
+      {
+        type: "compare_card",
+        name: "vanilla_vs_shaders",
+        left: "vanilla_hero",
+        right: "shader_hero",
+        mode: "split",
+        leftLabel: "Vanilla",
+        rightLabel: "BSL Shaders",
+      },
     ];
     for (const a of actions) {
       expect(() => RunActionSchema.parse(a)).not.toThrow();

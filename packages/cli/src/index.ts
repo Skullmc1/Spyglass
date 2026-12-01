@@ -2,10 +2,9 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { diffImages } from "@spyglass/imaging";
+import { diffImages, renderComparisonCard } from "@spyglass/imaging";
 import {
   loadShotfile,
-  resolveDefaultLensJar,
   runShotfile,
   runStdioMcpServer,
   SceneRunResult,
@@ -13,7 +12,9 @@ import {
 } from "@spyglass/mcp";
 import {
   DEFAULT_MC_VERSION,
+  ensureLensJar,
   getRequiredJavaMajor,
+  getSpyglassPaths,
   ManagedMinecraftClient,
   provisionAll,
   provisionForLoader,
@@ -84,12 +85,21 @@ async function cmdDoctor(args: string[]): Promise<void> {
 
     if (loaderFlag === "paper" || loaderFlag === "fabric" || loaderFlag === "neoforge") {
       const res = await provisionForLoader(loaderFlag, { mcVersion, onProgress });
+      const clientLoader = loaderFlag === "neoforge" ? "neoforge" : "fabric";
+      let lensStatus = "unavailable";
+      try {
+        const lens = await ensureLensJar(res.paths, clientLoader, mcVersion);
+        lensStatus = `${lens.source}${lens.releaseTag ? ` (${lens.releaseTag})` : ""} -> ${lens.jarPath}`;
+      } catch (err) {
+        lensStatus = `pending (${err instanceof Error ? err.message : String(err)})`;
+      }
       console.log(`Provisioned (${loaderFlag}):`);
       console.log(`  Java:       ${res.java.rawVersion} (${res.java.executable})`);
       console.log(`  Minecraft:  ${res.minecraft.version}`);
       if (res.fabric) console.log(`  Fabric:     loader ${res.fabric.loaderVersion}, api ${res.fabric.fabricApiVersion}`);
       if (res.neoforge) console.log(`  NeoForge:   ${res.neoforge.neoForgeVersion}`);
       if (res.paper) console.log(`  Paper:      ${res.paper.mcVersion} build #${res.paper.build}`);
+      console.log(`  Lens Mod:   ${lensStatus}`);
       return;
     }
 
@@ -98,8 +108,17 @@ async function cmdDoctor(args: string[]): Promise<void> {
       includeNeoForge: loaderFlag === "all",
       onProgress,
     });
+    const lensSummary: string[] = [];
+    for (const cl of (loaderFlag === "all" ? (["fabric", "neoforge"] as const) : (["fabric"] as const))) {
+      try {
+        const lens = await ensureLensJar(res.paths, cl, mcVersion);
+        lensSummary.push(`${cl}=${lens.source}${lens.releaseTag ? `(${lens.releaseTag})` : ""}`);
+      } catch {
+        lensSummary.push(`${cl}=missing`);
+      }
+    }
     console.log(
-      `Provisioned:\n  Java:       ${res.java.rawVersion} (${res.java.executable})\n  Minecraft:  ${res.minecraft.version}\n  Fabric:     loader ${res.fabric.loaderVersion}, api ${res.fabric.fabricApiVersion}${res.neoforge ? `\n  NeoForge:   ${res.neoforge.neoForgeVersion}` : ""}\n  Paper:      ${res.paper.mcVersion} build #${res.paper.build}`,
+      `Provisioned:\n  Java:       ${res.java.rawVersion} (${res.java.executable})\n  Minecraft:  ${res.minecraft.version}\n  Fabric:     loader ${res.fabric.loaderVersion}, api ${res.fabric.fabricApiVersion}${res.neoforge ? `\n  NeoForge:   ${res.neoforge.neoForgeVersion}` : ""}\n  Paper:      ${res.paper.mcVersion} build #${res.paper.build}\n  Lens Mods:  ${lensSummary.join(", ")}`,
     );
     return;
   }
@@ -120,6 +139,8 @@ async function cmdDoctor(args: string[]): Promise<void> {
   console.log(`  Cached Fabric:   ${report.cached.fabricApi ? "yes" : "no"}`);
   console.log(`  Cached NeoForge: ${report.cached.neoforge ? "yes" : "no"}`);
   console.log(`  Cached Paper:    ${report.cached.paperServerJar ? "yes" : "no"}`);
+  console.log(`  Lens (Fabric):   ${report.cached.fabricLens ?? "auto-fetch on first run"}`);
+  console.log(`  Lens (NeoForge): ${report.cached.neoforgeLens ?? "auto-fetch on first run"}`);
 
   if (report.issues.length > 0) {
     console.error("\nIssues:");
@@ -384,11 +405,72 @@ async function cmdDiff(args: string[]): Promise<void> {
   }
 }
 
+async function cmdCompare(args: string[]): Promise<void> {
+  const cwd = getCallerCwd();
+  const positional: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a.startsWith("-")) {
+      if (
+        a === "--out" ||
+        a === "--mode" ||
+        a === "--split" ||
+        a === "--left-label" ||
+        a === "--right-label" ||
+        a === "--title" ||
+        a === "--subtitle" ||
+        a === "--backdrop" ||
+        a === "--max-width"
+      ) {
+        i++;
+      }
+      continue;
+    }
+    positional.push(a);
+  }
+  if (positional.length < 2) {
+    throw new Error(
+      'Usage: spyglass compare <left.png> <right.png> --out compare.png [--mode split|side_by_side] [--left-label "Before"] [--right-label "After"] [--title "..."]',
+    );
+  }
+  const leftPath = path.resolve(cwd, positional[0]!);
+  const rightPath = path.resolve(cwd, positional[1]!);
+  const outPath = path.resolve(cwd, parseFlag(args, "--out") ?? "comparison.png");
+  const modeArg = parseFlag(args, "--mode");
+  const mode = modeArg === "side_by_side" ? "side_by_side" : "split";
+  const splitArg = parseFlag(args, "--split");
+  const backdropArg = parseFlag(args, "--backdrop");
+  const maxWidthArg = parseFlag(args, "--max-width");
+
+  const [leftBuf, rightBuf] = await Promise.all([fsp.readFile(leftPath), fsp.readFile(rightPath)]);
+  const card = await renderComparisonCard(leftBuf, rightBuf, {
+    mode,
+    splitRatio: splitArg ? Number.parseFloat(splitArg) : undefined,
+    leftLabel: parseFlag(args, "--left-label"),
+    rightLabel: parseFlag(args, "--right-label"),
+    title: parseFlag(args, "--title"),
+    subtitle: parseFlag(args, "--subtitle"),
+    backdrop:
+      backdropArg === "dark_studio" || backdropArg === "transparent"
+        ? backdropArg
+        : "gradient_slate",
+    maxWidth: maxWidthArg ? Number.parseInt(maxWidthArg, 10) : undefined,
+  });
+
+  await fsp.mkdir(path.dirname(outPath), { recursive: true });
+  await fsp.writeFile(outPath, card.buffer);
+  console.log(`Saved ${card.mode} comparison card (${card.width}x${card.height}) -> ${outPath}`);
+}
+
 async function cmdSmoke(args: string[]): Promise<void> {
   const cwd = getCallerCwd();
   const mcVersion = parseFlag(args, "--mc") ?? DEFAULT_MC_VERSION;
   const lensFlag = parseFlag(args, "--lens");
-  const lensJar = lensFlag ? path.resolve(cwd, lensFlag) : resolveDefaultLensJar("fabric", mcVersion);
+  const lensJar = (
+    await ensureLensJar(getSpyglassPaths(), "fabric", mcVersion, {
+      overridePath: lensFlag ? path.resolve(cwd, lensFlag) : undefined,
+    })
+  ).jarPath;
   const pluginJar = path.resolve(
     cwd,
     parseFlag(args, "--plugin") ?? "fixtures/demo-plugin/build/libs/spyglass-demo-plugin-0.1.0.jar",
@@ -441,7 +523,11 @@ async function cmdSmokeM1(args: string[]): Promise<void> {
   const cwd = getCallerCwd();
   const mcVersion = parseFlag(args, "--mc") ?? DEFAULT_MC_VERSION;
   const lensFlag = parseFlag(args, "--lens");
-  const lensJar = lensFlag ? path.resolve(cwd, lensFlag) : resolveDefaultLensJar("fabric", mcVersion);
+  const lensJar = (
+    await ensureLensJar(getSpyglassPaths(), "fabric", mcVersion, {
+      overridePath: lensFlag ? path.resolve(cwd, lensFlag) : undefined,
+    })
+  ).jarPath;
   const pluginJar = path.resolve(
     cwd,
     parseFlag(args, "--plugin") ?? "fixtures/demo-plugin/build/libs/spyglass-demo-plugin-0.1.0.jar",
@@ -552,6 +638,9 @@ async function main(): Promise<void> {
     case "diff":
       await cmdDiff(args);
       break;
+    case "compare":
+      await cmdCompare(args);
+      break;
     case "smoke":
       await cmdSmoke(args);
       break;
@@ -581,6 +670,7 @@ Commands:
   run      <shotfile.yaml> [--update-baselines]  Run declarative scenes, linters, and visual diffs
   watch    <shotfile.yaml>                       Keep session alive and re-run on plugin/mod rebuild
   diff     <base.png> <actual.png> [--out p.png] Compare two screenshots and emit a diff heatmap
+  compare  <left.png> <right.png> --out c.png    Render a split-screen or side-by-side showcase card
   mcp                                            Start Spyglass MCP server over stdio
   smoke / smoke-m1 / smoke-fabric / smoke-neoforge
                                                  Run built-in end-to-end verification tests`);

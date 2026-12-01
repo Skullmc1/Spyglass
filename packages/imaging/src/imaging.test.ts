@@ -7,6 +7,7 @@ import { ClientState } from "@spyglass/protocol";
 import {
   clampBox,
   composeContactSheet,
+  computeCameraPath,
   computeFramedPose,
   computeOrbitPath,
   cropRegion,
@@ -16,6 +17,7 @@ import {
   findFfmpeg,
   lintClientState,
   lookAtPose,
+  renderComparisonCard,
   renderShowcaseCard,
   renderSlotOverlay,
 } from "./index.js";
@@ -185,6 +187,64 @@ describe("@spyglass/imaging", () => {
     });
     expect(orbit).toHaveLength(12);
     expect(Math.hypot(orbit[0]!.x, orbit[0]!.z)).toBeCloseTo(4, 3);
+  });
+
+  it("computes smooth Catmull-Rom keyframe camera paths with FOV blending and yaw unwrapping", () => {
+    const pathPoses = computeCameraPath({
+      keyframes: [
+        { x: -4, y: 66, z: 0, fov: 55 },
+        { x: 0, y: 68, z: -4, fov: 46 },
+        { x: 4, y: 66, z: 0, fov: 42 },
+      ],
+      lookAt: { x: 0, y: 65, z: 2 },
+      frames: 15,
+      easing: "ease_in_out",
+      interpolation: "catmull_rom",
+    });
+    expect(pathPoses).toHaveLength(15);
+    expect(pathPoses[0]!.x).toBeCloseTo(-4, 3);
+    expect(pathPoses[0]!.fov).toBeCloseTo(55, 2);
+    expect(pathPoses[14]!.x).toBeCloseTo(4, 3);
+    expect(pathPoses[14]!.fov).toBeCloseTo(42, 2);
+
+    // Explicit yaw unwrapping across the 180 / -180 seam should take the short +20 deg arc
+    const yawPoses = computeCameraPath({
+      keyframes: [
+        { x: 0, y: 65, z: 0, yaw: 170, pitch: 5 },
+        { x: 0, y: 65, z: 5, yaw: -170, pitch: 15 },
+      ],
+      frames: 5,
+      easing: "linear",
+      interpolation: "linear",
+    });
+    expect(yawPoses[2]!.yaw).toBeCloseTo(180, 2);
+    expect(yawPoses[2]!.pitch).toBeCloseTo(10, 2);
+  });
+
+  it("renders split-screen and side-by-side comparison showcase cards", async () => {
+    const left = await solidPng(320, 180, 40, 90, 170);
+    const right = await solidPng(320, 180, 210, 140, 60);
+
+    const split = await renderComparisonCard(left, right, {
+      mode: "split",
+      splitRatio: 0.5,
+      leftLabel: "Vanilla 26.3",
+      rightLabel: "BSL Shaders",
+      title: "Shader Showcase",
+      subtitle: "Side-by-side comparison",
+    });
+    expect(split.mode).toBe("split");
+    expect(split.width).toBeGreaterThan(320);
+    expect(split.height).toBeGreaterThan(180);
+
+    const side = await renderComparisonCard(left, right, {
+      mode: "side_by_side",
+      leftLabel: "Before",
+      rightLabel: "After",
+      maxWidth: 640,
+    });
+    expect(side.mode).toBe("side_by_side");
+    expect(side.width).toBeLessThanOrEqual(640);
   });
 
   it("renders a showcase marketing card with blurred backdrop and title", async () => {
