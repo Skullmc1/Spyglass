@@ -1,0 +1,67 @@
+plugins {
+    id 'java'
+    id 'net.fabricmc.fabric-loom-remap' version '1.19.6'
+}
+
+group = 'dev.spyglass'
+version = '0.3.0'
+
+base {
+    archivesName = 'spyglass-lens-1.21.1'
+}
+
+repositories {
+    mavenCentral()
+    maven {
+        name = 'Fabric'
+        url = 'https://maven.fabricmc.net/'
+    }
+}
+
+def syncSharedSources = tasks.register('syncSharedSources', Sync) {
+    into layout.buildDirectory.dir('generated-shared/java')
+    from('../lens/src/main/java') {
+        include 'dev/spyglass/lens/LensBootstrap.java'
+        include 'dev/spyglass/lens/LensCamera.java'
+        include 'dev/spyglass/lens/LensTelemetry.java'
+        include 'dev/spyglass/lens/LensVirtualMouse.java'
+        include 'dev/spyglass/lens/LensWebSocketServer.java'
+        include 'dev/spyglass/lens/SpyglassLensMod.java'
+        include 'dev/spyglass/lens/mixin/AbstractContainerScreenAccessor.java'
+        include 'dev/spyglass/lens/mixin/BossHealthOverlayAccessor.java'
+    }
+}
+
+sourceSets {
+    main {
+        java {
+            srcDir syncSharedSources
+        }
+    }
+}
+
+tasks.named('compileJava') {
+    dependsOn syncSharedSources
+}
+
+dependencies {
+    minecraft 'com.mojang:minecraft:1.21.1'
+    mappings loom.officialMojangMappings()
+    modImplementation 'net.fabricmc:fabric-loader:0.20.1'
+    modImplementation 'net.fabricmc.fabric-api:fabric-api:0.116.18+1.21.1'
+
+    implementation 'org.java-websocket:Java-WebSocket:1.6.0'
+    include 'org.java-websocket:Java-WebSocket:1.6.0'
+}
+
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('fabric.mod.json') {
+        expand 'version': project.version
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 21
+}

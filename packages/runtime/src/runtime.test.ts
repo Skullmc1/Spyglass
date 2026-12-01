@@ -16,6 +16,7 @@ import {
   parseJavaMajorVersion,
   parseNeoForgeVersionsFromMetadata,
   patchOptionsTxtResourcePacks,
+  resolveLensTargetVersion,
   resolveNeoForgeArgs,
 } from "./index.js";
 
@@ -116,8 +117,19 @@ describe("@spyglass/runtime", () => {
   });
 
   it("computes canonical Lens asset names and resolves cached/override Lens JARs", async () => {
+    expect(resolveLensTargetVersion("26.3")).toBe("26.3");
+    expect(resolveLensTargetVersion("1.21")).toBe("1.21.1");
+    expect(resolveLensTargetVersion("1.21.1")).toBe("1.21.1");
+    expect(resolveLensTargetVersion("1.21.3")).toBe("1.21.4");
+    expect(resolveLensTargetVersion("1.21.4")).toBe("1.21.4");
+    expect(resolveLensTargetVersion("1.21.5")).toBe("1.21.8");
+    expect(resolveLensTargetVersion("1.21.8")).toBe("1.21.8");
+    expect(resolveLensTargetVersion("1.21.10")).toBe("1.21.11");
+    expect(resolveLensTargetVersion("1.21.11")).toBe("1.21.11");
     expect(getCanonicalLensAssetName("fabric", "26.3")).toBe("spyglass-lens-fabric-26.3.jar");
+    expect(getCanonicalLensAssetName("fabric", "1.21")).toBe("spyglass-lens-fabric-1.21.1.jar");
     expect(getCanonicalLensAssetName("neoforge", "1.21.4")).toBe("spyglass-lens-neoforge-1.21.4.jar");
+    expect(getCanonicalLensAssetName("neoforge", "1.21.10")).toBe("spyglass-lens-neoforge-1.21.11.jar");
 
     const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "spyglass-lens-cache-"));
     try {

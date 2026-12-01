@@ -19,6 +19,18 @@ const TARGETS = [
   },
   {
     loader: "fabric",
+    mcVersion: "1.21.1",
+    dir: "mods/lens-1.21.1/build/libs",
+    prefix: "spyglass-lens-1.21.1-",
+  },
+  {
+    loader: "neoforge",
+    mcVersion: "1.21.1",
+    dir: "mods/lens-neoforge-1.21.1/build/libs",
+    prefix: "spyglass-lens-neoforge-1.21.1-",
+  },
+  {
+    loader: "fabric",
     mcVersion: "1.21.4",
     dir: "mods/lens-1.21.4/build/libs",
     prefix: "spyglass-lens-1.21.4-",
@@ -28,6 +40,30 @@ const TARGETS = [
     mcVersion: "1.21.4",
     dir: "mods/lens-neoforge-1.21.4/build/libs",
     prefix: "spyglass-lens-neoforge-1.21.4-",
+  },
+  {
+    loader: "fabric",
+    mcVersion: "1.21.8",
+    dir: "mods/lens-1.21.8/build/libs",
+    prefix: "spyglass-lens-1.21.8-",
+  },
+  {
+    loader: "neoforge",
+    mcVersion: "1.21.8",
+    dir: "mods/lens-neoforge-1.21.8/build/libs",
+    prefix: "spyglass-lens-neoforge-1.21.8-",
+  },
+  {
+    loader: "fabric",
+    mcVersion: "1.21.11",
+    dir: "mods/lens-1.21.11/build/libs",
+    prefix: "spyglass-lens-1.21.11-",
+  },
+  {
+    loader: "neoforge",
+    mcVersion: "1.21.11",
+    dir: "mods/lens-neoforge-1.21.11/build/libs",
+    prefix: "spyglass-lens-neoforge-1.21.11-",
   },
 ];
 

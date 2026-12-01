@@ -56,10 +56,11 @@ export function parseNeoForgeVersionsFromMetadata(xml: string, mcVersion: string
   const direct = versions.filter((v) => v.startsWith(directPrefix));
   if (direct.length > 0) return direct;
 
-  // Legacy 1.x scheme (e.g. 1.21.4 -> 21.4.x)
-  const stripped = mcVersion.replace(/^1\./, "");
-  if (stripped !== mcVersion) {
-    return versions.filter((v) => v.startsWith(`${stripped}.`));
+  // Legacy 1.x scheme (e.g. 1.21 -> 21.0.x, 1.21.4 -> 21.4.x)
+  const parts = mcVersion.split(".");
+  if (parts[0] === "1" && parts.length >= 2) {
+    const nfPrefix = parts.length === 2 ? `${parts[1]}.0.` : `${parts[1]}.${parts[2]}.`;
+    return versions.filter((v) => v.startsWith(nfPrefix));
   }
   return [];
 }

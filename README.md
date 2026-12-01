@@ -1,15 +1,18 @@
 # Spyglass
 
-**Visual verification and automated showcase studio for AI agents developing Minecraft 26.3 and 1.21.4 Paper plugins, Fabric mods, and NeoForge mods.**
+**Visual verification and automated showcase studio for AI agents developing Minecraft `26.3` and `1.21.x` (`1.21.0–1.21.11`) Paper plugins, Fabric mods, and NeoForge mods.**
 
-AI coding agents can compile Java plugins and mods and run unit tests, but they are blind to what players actually see—missing textures, clipped tooltips, leaked MiniMessage tags, misaligned chest GUIs, broken block models/holograms, and messy chat/HUD overlays. **Spyglass** closes that loop locally: it manages its own **Minecraft 26.3 & 1.21.4** clients, **Fabric**, **NeoForge**, **Paper**, and **Adoptium Temurin JDK** runtimes, renders directly from Minecraft's framebuffer, extracts structured UI telemetry, runs automated visual/text linters, diffs against golden baselines, and produces showcase-ready marketing cards and orbital WebP/GIF/MP4 turntables.
+AI coding agents can compile Java plugins and mods and run unit tests, but they are blind to what players actually see—missing textures, clipped tooltips, leaked MiniMessage tags, misaligned chest GUIs, broken block models/holograms, and messy chat/HUD overlays. **Spyglass** closes that loop locally: it manages its own **Minecraft `26.3` & `1.21.x`** clients, **Fabric**, **NeoForge**, **Paper**, and **Adoptium Temurin JDK** runtimes, renders directly from Minecraft's framebuffer, extracts structured UI telemetry, runs automated visual/text linters, diffs against golden baselines, and produces showcase-ready marketing cards and orbital/spline WebP/GIF/MP4 clips.
 
 ### Supported Matrix
 
 | Minecraft Version | Paper | Fabric | NeoForge | Java Runtime |
 | :--- | :---: | :---: | :---: | :--- |
 | **`26.3`** *(default)* | Supported | Supported | Supported | Java 25+ |
-| **`1.21.4`** | Supported | Supported | Supported | Java 21–25 *(auto-provisions Temurin 21 if needed)* |
+| **`1.21.9 – 1.21.11`** *(Lens `1.21.11`)* | Supported | Supported | Supported | Java 21–25 *(auto-provisions Temurin 21)* |
+| **`1.21.5 – 1.21.8`** *(Lens `1.21.8`)* | Supported | Supported | Supported | Java 21–25 *(auto-provisions Temurin 21)* |
+| **`1.21.2 – 1.21.4`** *(Lens `1.21.4`)* | Supported | Supported | Supported | Java 21–25 *(auto-provisions Temurin 21)* |
+| **`1.21 – 1.21.1`** *(Lens `1.21.1` LTS)* | Supported | Supported | Supported | Java 21–25 *(auto-provisions Temurin 21)* |
 
 ---
 

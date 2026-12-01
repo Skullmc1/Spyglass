@@ -16,13 +16,13 @@ config = "spyglass-lens.mixins.json"
 [[dependencies.spyglass_lens]]
 modId = "neoforge"
 type = "required"
-versionRange = "[21.4,)"
+versionRange = "[21.2,21.5)"
 ordering = "NONE"
 side = "CLIENT"
 
 [[dependencies.spyglass_lens]]
 modId = "minecraft"
 type = "required"
-versionRange = "[1.21.4,1.21.5)"
+versionRange = "[1.21.2,1.21.5)"
 ordering = "NONE"
 side = "CLIENT"

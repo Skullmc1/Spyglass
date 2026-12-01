@@ -2,9 +2,31 @@ import os from "node:os";
 import path from "node:path";
 
 export const DEFAULT_MC_VERSION = "26.3";
-export const SUPPORTED_MC_VERSIONS = ["26.3", "1.21.4"] as const;
+export const SUPPORTED_MC_VERSIONS = ["26.3", "1.21.11", "1.21.8", "1.21.4", "1.21.1"] as const;
 export const SPYGLASS_GITHUB_REPO = "Skullmc1/Spyglass";
 export const MIN_JAVA_MAJOR = 25;
+
+/**
+ * Maps any Minecraft version (including minor/patch variants like 1.21, 1.21.3, 1.21.6, 1.21.10)
+ * to the corresponding Spyglass Lens API family build.
+ */
+export function resolveLensTargetVersion(mcVersion: string): string {
+  const parts = mcVersion.split(".").map((n) => Number.parseInt(n, 10));
+  const major = parts[0] ?? 26;
+  const minor = parts[1] ?? 0;
+  const patch = parts[2] ?? 0;
+
+  if (major >= 26) {
+    return DEFAULT_MC_VERSION;
+  }
+  if (major === 1 && minor === 21) {
+    if (patch <= 1) return "1.21.1";
+    if (patch <= 4) return "1.21.4";
+    if (patch <= 8) return "1.21.8";
+    return "1.21.11";
+  }
+  return mcVersion;
+}
 
 export interface JavaVersionRange {
   minMajor: number;

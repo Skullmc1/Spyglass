@@ -36,29 +36,18 @@ jobs:
           pnpm build
           pnpm test
 
-      - name: Setup Java 25 (Temurin) for MC 26.3 Lens mods
+      - name: Setup Java 25 (Temurin) for Gradle & all Lens mods
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "25"
 
-      - name: Build Fabric & NeoForge 26.3 Lens mods
+      - name: Build Fabric & NeoForge Lens mods (26.3 + 1.21.x matrix)
         run: |
-          chmod +x mods/lens/gradlew mods/lens-neoforge/gradlew
-          ./mods/lens/gradlew -p mods/lens build --no-daemon
-          ./mods/lens-neoforge/gradlew -p mods/lens-neoforge build --no-daemon
-
-      - name: Setup Java 21 (Temurin) for MC 1.21.4 Lens mods
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: Build Fabric & NeoForge 1.21.4 Lens mods
-        run: |
-          chmod +x mods/lens-1.21.4/gradlew mods/lens-neoforge-1.21.4/gradlew
-          ./mods/lens-1.21.4/gradlew -p mods/lens-1.21.4 build --no-daemon
-          ./mods/lens-neoforge-1.21.4/gradlew -p mods/lens-neoforge-1.21.4 build --no-daemon
+          for mod in lens lens-neoforge lens-1.21.1 lens-neoforge-1.21.1 lens-1.21.4 lens-neoforge-1.21.4 lens-1.21.8 lens-neoforge-1.21.8 lens-1.21.11 lens-neoforge-1.21.11; do
+            chmod +x "mods/$mod/gradlew"
+            "./mods/$mod/gradlew" -p "mods/$mod" build --no-daemon
+          done
 
       - name: Stage canonical Lens JARs, SHA-256 manifest, and npm tarball
         env:

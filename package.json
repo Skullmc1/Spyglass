@@ -1,6 +1,6 @@
 {
   "name": "spyglass-mc",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Local visual verification and automated showcase studio for AI agents building Minecraft Paper plugins, Fabric mods, and NeoForge mods.",
   "keywords": [
     "minecraft",

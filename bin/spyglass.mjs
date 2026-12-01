@@ -1229,6 +1229,25 @@ import path2 from "node:path";
 var DEFAULT_MC_VERSION = "26.3";
 var SPYGLASS_GITHUB_REPO = "Skullmc1/Spyglass";
 var MIN_JAVA_MAJOR = 25;
+function resolveLensTargetVersion(mcVersion) {
+  const parts = mcVersion.split(".").map((n) => Number.parseInt(n, 10));
+  const major = parts[0] ?? 26;
+  const minor = parts[1] ?? 0;
+  const patch = parts[2] ?? 0;
+  if (major >= 26) {
+    return DEFAULT_MC_VERSION;
+  }
+  if (major === 1 && minor === 21) {
+    if (patch <= 1)
+      return "1.21.1";
+    if (patch <= 4)
+      return "1.21.4";
+    if (patch <= 8)
+      return "1.21.8";
+    return "1.21.11";
+  }
+  return mcVersion;
+}
 function getJavaVersionRange(mcVersion) {
   const parts = mcVersion.split(".").map((n) => Number.parseInt(n, 10));
   const major = parts[0] ?? 26;
@@ -1742,9 +1761,10 @@ function parseNeoForgeVersionsFromMetadata(xml, mcVersion) {
   const direct = versions.filter((v) => v.startsWith(directPrefix));
   if (direct.length > 0)
     return direct;
-  const stripped = mcVersion.replace(/^1\./, "");
-  if (stripped !== mcVersion) {
-    return versions.filter((v) => v.startsWith(`${stripped}.`));
+  const parts = mcVersion.split(".");
+  if (parts[0] === "1" && parts.length >= 2) {
+    const nfPrefix = parts.length === 2 ? `${parts[1]}.0.` : `${parts[1]}.${parts[2]}.`;
+    return versions.filter((v) => v.startsWith(nfPrefix));
   }
   return [];
 }
@@ -2078,7 +2098,8 @@ import fsp8 from "node:fs/promises";
 import path9 from "node:path";
 import { fileURLToPath } from "node:url";
 function getCanonicalLensAssetName(loader, mcVersion = DEFAULT_MC_VERSION) {
-  return `spyglass-lens-${loader}-${mcVersion}.jar`;
+  const target = resolveLensTargetVersion(mcVersion);
+  return `spyglass-lens-${loader}-${target}.jar`;
 }
 function findNewestBuiltJar(libsDir, prefix) {
   if (!fs4.existsSync(libsDir))
@@ -2091,8 +2112,9 @@ function findNewestBuiltJar(libsDir, prefix) {
 }
 function findLocalLensJar(loader, mcVersion = DEFAULT_MC_VERSION) {
   const here = path9.dirname(fileURLToPath(import.meta.url));
-  const isDefaultLine = mcVersion === DEFAULT_MC_VERSION || mcVersion.startsWith("26.");
-  const versionSuffix = isDefaultLine ? "" : `-${mcVersion}`;
+  const target = resolveLensTargetVersion(mcVersion);
+  const isDefaultLine = target === DEFAULT_MC_VERSION || target.startsWith("26.");
+  const versionSuffix = isDefaultLine ? "" : `-${target}`;
   const modDir = loader === "neoforge" ? `mods/lens-neoforge${versionSuffix}/build/libs` : `mods/lens${versionSuffix}/build/libs`;
   const prefix = loader === "neoforge" ? `spyglass-lens-neoforge${versionSuffix}-` : `spyglass-lens${versionSuffix}-`;
   const candidateDirs = [
@@ -2180,8 +2202,9 @@ async function ensureLensJar(paths, loader = "fabric", mcVersion = DEFAULT_MC_VE
   try {
     release = await fetchJson(apiUrl, 2e4);
   } catch (err) {
-    const isDefaultLine = mcVersion === DEFAULT_MC_VERSION || mcVersion.startsWith("26.");
-    const versionSuffix = isDefaultLine ? "" : `-${mcVersion}`;
+    const target = resolveLensTargetVersion(mcVersion);
+    const isDefaultLine = target === DEFAULT_MC_VERSION || target.startsWith("26.");
+    const versionSuffix = isDefaultLine ? "" : `-${target}`;
     const modProject = loader === "neoforge" ? `mods/lens-neoforge${versionSuffix}` : `mods/lens${versionSuffix}`;
     throw new Error(`Could not find local ${assetName} and failed to fetch GitHub Release from ${apiUrl}: ${err instanceof Error ? err.message : String(err)}. Build locally with "./${modProject}/gradlew -p ${modProject} build" or set ${envKey}.`);
   }

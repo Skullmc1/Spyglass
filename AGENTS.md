@@ -84,7 +84,7 @@ Manage the local Paper 26.3 + warm Fabric Lens session, OR a singleplayer Fabric
 - `extraPlugins`: optional array of Paper dependency plugin `.jar` paths
 - `modJar`: path to primary Fabric/NeoForge mod `.jar` (when `loader: "fabric" | "neoforge"`)
 - `extraMods`: optional array of dependency mod `.jar` paths (Fabric API is auto-mounted for Fabric)
-- `mcVersion`: `"26.3"` (default) or `"1.21.4"` (auto-provisions Adoptium Temurin JDK 21 into `~/.spyglass/java/` when running `1.21.4` on a JDK 26+ host)
+- `mcVersion`: `"26.3"` (default) or any **`1.21.x`** version (`"1.21.1"`, `"1.21.4"`, `"1.21.8"`, `"1.21.11"`, or compatible patch variants like `"1.21"`, `"1.21.10"`) — auto-maps to the matching Lens family and auto-provisions Adoptium Temurin JDK 21 into `~/.spyglass/java/` when needed
 - `profile`: `"verify"` (default, fast vanilla) or `"showcase"`
 - `shaders`: boolean (in `"showcase"` profile, auto-provisions Sodium + Iris 26.3 for the active loader)
 - `shaderPack`: optional local `.zip`/folder shaderpack path OR `"modrinth:<slug>"` (e.g. `"modrinth:bsl-shaders"`, `"modrinth:complementary-reimagined"`) — automatically enables Sodium + Iris and writes `config/iris.properties`

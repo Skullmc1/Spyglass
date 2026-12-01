@@ -3,7 +3,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { downloadFile, fetchJson, verifyFile } from "./download.js";
-import { DEFAULT_MC_VERSION, SPYGLASS_GITHUB_REPO, SpyglassPaths } from "./paths.js";
+import { DEFAULT_MC_VERSION, resolveLensTargetVersion, SPYGLASS_GITHUB_REPO, SpyglassPaths } from "./paths.js";
 
 export type LensClientLoader = "fabric" | "neoforge";
 
@@ -55,7 +55,8 @@ interface CachedReleasePointer {
 }
 
 export function getCanonicalLensAssetName(loader: LensClientLoader, mcVersion = DEFAULT_MC_VERSION): string {
-  return `spyglass-lens-${loader}-${mcVersion}.jar`;
+  const target = resolveLensTargetVersion(mcVersion);
+  return `spyglass-lens-${loader}-${target}.jar`;
 }
 
 function findNewestBuiltJar(libsDir: string, prefix: string): string | null {
@@ -80,8 +81,9 @@ function findNewestBuiltJar(libsDir: string, prefix: string): string | null {
 
 export function findLocalLensJar(loader: LensClientLoader, mcVersion = DEFAULT_MC_VERSION): string | null {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const isDefaultLine = mcVersion === DEFAULT_MC_VERSION || mcVersion.startsWith("26.");
-  const versionSuffix = isDefaultLine ? "" : `-${mcVersion}`;
+  const target = resolveLensTargetVersion(mcVersion);
+  const isDefaultLine = target === DEFAULT_MC_VERSION || target.startsWith("26.");
+  const versionSuffix = isDefaultLine ? "" : `-${target}`;
   const modDir =
     loader === "neoforge"
       ? `mods/lens-neoforge${versionSuffix}/build/libs`
@@ -217,8 +219,9 @@ export async function ensureLensJar(
   try {
     release = await fetchJson<GitHubReleaseResponse>(apiUrl, 20_000);
   } catch (err) {
-    const isDefaultLine = mcVersion === DEFAULT_MC_VERSION || mcVersion.startsWith("26.");
-    const versionSuffix = isDefaultLine ? "" : `-${mcVersion}`;
+    const target = resolveLensTargetVersion(mcVersion);
+    const isDefaultLine = target === DEFAULT_MC_VERSION || target.startsWith("26.");
+    const versionSuffix = isDefaultLine ? "" : `-${target}`;
     const modProject = loader === "neoforge" ? `mods/lens-neoforge${versionSuffix}` : `mods/lens${versionSuffix}`;
     throw new Error(
       `Could not find local ${assetName} and failed to fetch GitHub Release from ${apiUrl}: ${err instanceof Error ? err.message : String(err)}. Build locally with "./${modProject}/gradlew -p ${modProject} build" or set ${envKey}.`,

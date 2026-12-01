@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "spyglass-lens",
+  "version": "${version}",
+  "name": "Spyglass Lens (1.21.8)",
+  "description": "Local-only AI visual verification and showcase harness for Minecraft 1.21.5-1.21.8.",
+  "authors": ["Spyglass"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "dev.spyglass.lens.SpyglassLensMod"
+    ]
+  },
+  "mixins": [
+    "spyglass-lens.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": ">=1.21.5 <=1.21.8",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
