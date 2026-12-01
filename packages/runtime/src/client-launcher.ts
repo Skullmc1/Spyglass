@@ -169,7 +169,7 @@ export class ManagedMinecraftClient {
     // Remove only stale jars not in the current mod set
     for (const entry of await fsp.readdir(modsDir)) {
       if (entry.endsWith(".jar") && !desiredNames.has(entry)) {
-        await fsp.rm(path.join(modsDir, entry), { force: true, maxRetries: 5, retryDelay: 150 });
+        await fsp.rm(path.join(modsDir, entry), { force: true, maxRetries: 20, retryDelay: 250 });
       }
     }
 
