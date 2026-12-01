@@ -26,6 +26,22 @@ Spyglass boots full singleplayer mod sessions (`loader: fabric` and `loader: neo
 
 ![NeoForge Waystones Orbit](docs/showcase/neoforge-mods-orbit.webp)
 
+#### Popular Mod Suites Verified Across Fabric & NeoForge 26.3
+
+Tested across **Farmer's Delight Refabricated**, **AppleSkin**, **Traveler's Backpack**, **Shulker Box Tooltip**, **Nature's Compass**, **Biomes O' Plenty**, and **Sodium + Iris**:
+
+| Fabric 26.3 — Farmer's Delight + AppleSkin + Jade HUD | Fabric 26.3 — Rustic Kitchen Freecam Hero |
+| :---: | :---: |
+| ![Farmer's Delight HUD](docs/showcase/farmers-delight-hud.png) | ![Farmer's Delight Hero](docs/showcase/farmers-delight-hero.png) |
+
+| NeoForge 26.3 — Traveler's Backpack Card (`padding: 96`) | NeoForge 26.3 — Shulker Box Tooltip & Backpack Sheet |
+| :---: | :---: |
+| ![Traveler's Backpack Card](docs/showcase/travelers-backpack-card.png) | ![Traveler's Backpack Tooltips](docs/showcase/travelers-backpack-tooltips.png) |
+
+| NeoForge 26.3 — Nature's Compass (`use_item`) | NeoForge 26.3 — Biomes O' Plenty (`worldType: normal`) |
+| :---: | :---: |
+| ![Nature's Compass GUI](docs/showcase/natures-compass-gui.png) | ![Biomes O' Plenty Aerial](docs/showcase/biomes-o-plenty-aerial.png) |
+
 ---
 
 ### 2. [Arcanum v1.12.5](https://github.com/Skullmc1/Arcanum) (Paper 26.3) — Codex GUIs, Live HUD, Particle Trails & `/hat`
