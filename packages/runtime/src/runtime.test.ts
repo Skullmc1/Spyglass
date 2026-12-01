@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildIrisProperties,
   evaluateRules,
+  getRequiredJavaMajor,
   mavenCoordToPath,
   mergeClasspath,
   offlinePlayerUuid,
@@ -102,5 +103,9 @@ describe("@spyglass/runtime", () => {
 
     expect(buildIrisProperties("BSL_v10.1.8.zip")).toContain("shaderPack=BSL_v10.1.8.zip\nenableShaders=true");
     expect(buildIrisProperties(null)).toContain("enableShaders=false");
+
+    expect(getRequiredJavaMajor("26.3")).toBe(25);
+    expect(getRequiredJavaMajor("1.21.4")).toBe(21);
+    expect(getRequiredJavaMajor("1.20.4")).toBe(17);
   });
 });

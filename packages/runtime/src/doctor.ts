@@ -1,11 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ProvisionedFabric, provisionFabric } from "./fabric.js";
-import { findJavaRuntime, JavaInfo } from "./java.js";
+import { ensureJavaRuntime, findJavaRuntime, JavaInfo } from "./java.js";
 import { ProvisionedMinecraft, ProvisionProgress, provisionMinecraftClient } from "./mojang.js";
 import { ProvisionedNeoForge, provisionNeoForge } from "./neoforge.js";
 import { ProvisionedPaper, provisionPaperServer } from "./paper.js";
-import { DEFAULT_MC_VERSION, getSpyglassPaths, MIN_JAVA_MAJOR, SpyglassPaths } from "./paths.js";
+import {
+  DEFAULT_MC_VERSION,
+  getJavaVersionRange,
+  getSpyglassPaths,
+  SpyglassPaths,
+} from "./paths.js";
 
 export type SpyglassLoader = "paper" | "fabric" | "neoforge";
 
@@ -31,8 +36,9 @@ export async function runDoctor(options?: {
   mcVersion?: string;
 }): Promise<DoctorReport> {
   const mcVersion = options?.mcVersion ?? DEFAULT_MC_VERSION;
+  const javaRange = getJavaVersionRange(mcVersion);
   const paths = getSpyglassPaths(options?.cacheRoot);
-  const java = await findJavaRuntime(paths, MIN_JAVA_MAJOR);
+  const java = await findJavaRuntime(paths, javaRange.minMajor, javaRange.maxMajor);
 
   const mcJar = path.join(paths.versionsDir, mcVersion, `${mcVersion}.jar`);
   const fabricMeta = path.join(paths.modsCacheDir, mcVersion, "fabric-api.meta.json");
@@ -41,7 +47,10 @@ export async function runDoctor(options?: {
 
   const issues: string[] = [];
   if (!java) {
-    issues.push(`Java ${MIN_JAVA_MAJOR}+ not found (required for Minecraft ${mcVersion} & Paper ${mcVersion})`);
+    const label = javaRange.maxMajor
+      ? `Java ${javaRange.minMajor}–${javaRange.maxMajor}`
+      : `Java ${javaRange.minMajor}+`;
+    issues.push(`${label} not found (required for Minecraft ${mcVersion} — run 'spyglass doctor --mc ${mcVersion} --provision' to auto-install Temurin ${javaRange.preferredMajor})`);
   }
 
   return {
@@ -91,13 +100,14 @@ export async function provisionForLoader(
   },
 ): Promise<ProvisionLoaderResult> {
   const mcVersion = options?.mcVersion ?? DEFAULT_MC_VERSION;
+  const javaRange = getJavaVersionRange(mcVersion);
   const paths = getSpyglassPaths(options?.cacheRoot);
-  const java = await findJavaRuntime(paths, MIN_JAVA_MAJOR);
-  if (!java) {
-    throw new Error(
-      `Java ${MIN_JAVA_MAJOR}+ is required for Minecraft ${mcVersion}. Install JDK 25+ or set SPYGLASS_JAVA.`,
-    );
-  }
+  const java = await ensureJavaRuntime(
+    paths,
+    javaRange.minMajor,
+    javaRange.maxMajor,
+    javaRange.preferredMajor,
+  );
 
   const mcPromise = provisionMinecraftClient(paths, mcVersion, options?.onProgress, {
     skipAssets: options?.skipAssets,
@@ -131,13 +141,14 @@ export async function provisionAll(options?: {
   onProgress?: (p: ProvisionProgress) => void;
 }): Promise<ProvisionAllResult> {
   const mcVersion = options?.mcVersion ?? DEFAULT_MC_VERSION;
+  const javaRange = getJavaVersionRange(mcVersion);
   const paths = getSpyglassPaths(options?.cacheRoot);
-  const java = await findJavaRuntime(paths, MIN_JAVA_MAJOR);
-  if (!java) {
-    throw new Error(
-      `Java ${MIN_JAVA_MAJOR}+ is required for Minecraft ${mcVersion}. Install JDK 25+ or set SPYGLASS_JAVA.`,
-    );
-  }
+  const java = await ensureJavaRuntime(
+    paths,
+    javaRange.minMajor,
+    javaRange.maxMajor,
+    javaRange.preferredMajor,
+  );
 
   const [minecraft, fabric, paper] = await Promise.all([
     provisionMinecraftClient(paths, mcVersion, options?.onProgress, {

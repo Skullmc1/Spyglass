@@ -13,6 +13,7 @@ import {
 } from "@spyglass/mcp";
 import {
   DEFAULT_MC_VERSION,
+  getRequiredJavaMajor,
   ManagedMinecraftClient,
   provisionAll,
   provisionForLoader,
@@ -109,7 +110,7 @@ async function cmdDoctor(args: string[]): Promise<void> {
   console.log(`  Node:            ${report.nodeVersion}`);
   console.log(`  Cache Root:      ${report.cacheRoot}`);
   console.log(
-    `  Java 25+:        ${
+    `  Java ${getRequiredJavaMajor(report.mcVersion)}+:        ${
       report.java
         ? `OK (${report.java.rawVersion} via ${report.java.source}: ${report.java.executable})`
         : "MISSING"
@@ -387,7 +388,7 @@ async function cmdSmoke(args: string[]): Promise<void> {
   const cwd = getCallerCwd();
   const mcVersion = parseFlag(args, "--mc") ?? DEFAULT_MC_VERSION;
   const lensFlag = parseFlag(args, "--lens");
-  const lensJar = lensFlag ? path.resolve(cwd, lensFlag) : resolveDefaultLensJar("fabric");
+  const lensJar = lensFlag ? path.resolve(cwd, lensFlag) : resolveDefaultLensJar("fabric", mcVersion);
   const pluginJar = path.resolve(
     cwd,
     parseFlag(args, "--plugin") ?? "fixtures/demo-plugin/build/libs/spyglass-demo-plugin-0.1.0.jar",
@@ -440,7 +441,7 @@ async function cmdSmokeM1(args: string[]): Promise<void> {
   const cwd = getCallerCwd();
   const mcVersion = parseFlag(args, "--mc") ?? DEFAULT_MC_VERSION;
   const lensFlag = parseFlag(args, "--lens");
-  const lensJar = lensFlag ? path.resolve(cwd, lensFlag) : resolveDefaultLensJar("fabric");
+  const lensJar = lensFlag ? path.resolve(cwd, lensFlag) : resolveDefaultLensJar("fabric", mcVersion);
   const pluginJar = path.resolve(
     cwd,
     parseFlag(args, "--plugin") ?? "fixtures/demo-plugin/build/libs/spyglass-demo-plugin-0.1.0.jar",

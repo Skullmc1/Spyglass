@@ -270,15 +270,26 @@ function findNewestBuiltJar(libsDir: string, prefix: string): string | null {
   return entries[0]?.full ?? null;
 }
 
-export function resolveDefaultLensJar(loader: "fabric" | "neoforge" = "fabric"): string {
+export function resolveDefaultLensJar(
+  loader: "fabric" | "neoforge" = "fabric",
+  mcVersion = DEFAULT_MC_VERSION,
+): string {
   const envKey = loader === "neoforge" ? "SPYGLASS_NEOFORGE_LENS_JAR" : "SPYGLASS_LENS_JAR";
   const envPath = process.env[envKey];
   if (envPath && fs.existsSync(envPath)) {
     return path.resolve(envPath);
   }
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const modDir = loader === "neoforge" ? "mods/lens-neoforge/build/libs" : "mods/lens/build/libs";
-  const prefix = loader === "neoforge" ? "spyglass-lens-neoforge-" : "spyglass-lens-";
+  const isDefaultLine = mcVersion === DEFAULT_MC_VERSION || mcVersion.startsWith("26.");
+  const versionSuffix = isDefaultLine ? "" : `-${mcVersion}`;
+  const modDir =
+    loader === "neoforge"
+      ? `mods/lens-neoforge${versionSuffix}/build/libs`
+      : `mods/lens${versionSuffix}/build/libs`;
+  const prefix =
+    loader === "neoforge"
+      ? `spyglass-lens-neoforge${versionSuffix}-`
+      : `spyglass-lens${versionSuffix}-`;
   const candidateDirs = [
     path.resolve(here, `../../../${modDir}`),
     path.resolve(process.cwd(), modDir),
@@ -287,12 +298,10 @@ export function resolveDefaultLensJar(loader: "fabric" | "neoforge" = "fabric"):
     const found = findNewestBuiltJar(dir, prefix);
     if (found) return found;
   }
-  const buildHint =
-    loader === "neoforge"
-      ? "./mods/lens-neoforge/gradlew -p mods/lens-neoforge build"
-      : "./mods/lens/gradlew -p mods/lens build";
+  const modProject = loader === "neoforge" ? `mods/lens-neoforge${versionSuffix}` : `mods/lens${versionSuffix}`;
+  const buildHint = `./${modProject}/gradlew -p ${modProject} build`;
   throw new Error(
-    `Could not locate ${prefix}*.jar. Build it with "${buildHint}" or set ${envKey}.`,
+    `Could not locate ${prefix}*.jar for MC ${mcVersion}. Build it with "${buildHint}" or set ${envKey}.`,
   );
 }
 
@@ -420,7 +429,7 @@ export class SpyglassSessionManager {
     const clientLoader: "fabric" | "neoforge" = loader === "neoforge" ? "neoforge" : "fabric";
     const lensJar = opts.lensModJar
       ? path.resolve(opts.lensModJar)
-      : resolveDefaultLensJar(clientLoader);
+      : resolveDefaultLensJar(clientLoader, mcVersion);
 
     const resolvedPlugins = (opts.pluginJars ?? []).map((p) => path.resolve(p));
     const resolvedMods = (opts.modJars ?? []).map((m) => path.resolve(m));
@@ -483,7 +492,8 @@ export class SpyglassSessionManager {
       resolvedShaderPackPath = sp.path;
     }
 
-    const instancePrefix = opts.instanceName ?? (profile === "showcase" ? "showcase" : "mcp");
+    const verTag = mcVersion === DEFAULT_MC_VERSION ? "" : `-${mcVersion}`;
+    const instancePrefix = `${opts.instanceName ?? (profile === "showcase" ? "showcase" : "mcp")}${verTag}`;
 
     if (loader === "paper") {
       this.server = await ManagedPaperServer.create({

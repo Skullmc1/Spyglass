@@ -71,7 +71,7 @@ Manage the local Paper 26.3 + warm Fabric Lens session, OR a singleplayer Fabric
 - `extraPlugins`: optional array of Paper dependency plugin `.jar` paths
 - `modJar`: path to primary Fabric/NeoForge mod `.jar` (when `loader: "fabric" | "neoforge"`)
 - `extraMods`: optional array of dependency mod `.jar` paths (Fabric API is auto-mounted for Fabric)
-- `mcVersion`: default `"26.3"`
+- `mcVersion`: `"26.3"` (default) or `"1.21.4"` (auto-provisions Adoptium Temurin JDK 21 into `~/.spyglass/java/` when running `1.21.4` on a JDK 26+ host)
 - `profile`: `"verify"` (default, fast vanilla) or `"showcase"`
 - `shaders`: boolean (in `"showcase"` profile, auto-provisions Sodium + Iris 26.3 for the active loader)
 - `shaderPack`: optional local `.zip`/folder shaderpack path OR `"modrinth:<slug>"` (e.g. `"modrinth:bsl-shaders"`, `"modrinth:complementary-reimagined"`) — automatically enables Sodium + Iris and writes `config/iris.properties`
@@ -146,9 +146,11 @@ pnpm install
 pnpm build
 pnpm test
 
-# Fabric 26.3 & NeoForge 26.3 Lens Mods (Java 25, Gradle 9.9.3, unobfuscated MC 26.3)
+# Fabric & NeoForge Lens Mods — MC 26.3 (Java 25, unobfuscated) & MC 1.21.4 (Java 21, Mojang mappings)
 ./mods/lens/gradlew -p mods/lens build --no-daemon
 ./mods/lens-neoforge/gradlew -p mods/lens-neoforge build --no-daemon
+./mods/lens-1.21.4/gradlew -p mods/lens-1.21.4 build --no-daemon
+./mods/lens-neoforge-1.21.4/gradlew -p mods/lens-neoforge-1.21.4 build --no-daemon
 
 # Fixture Paper 26.3 demo plugin
 ./fixtures/demo-plugin/gradlew -p fixtures/demo-plugin build --no-daemon

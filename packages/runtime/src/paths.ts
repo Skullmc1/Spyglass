@@ -2,7 +2,33 @@ import os from "node:os";
 import path from "node:path";
 
 export const DEFAULT_MC_VERSION = "26.3";
+export const SUPPORTED_MC_VERSIONS = ["26.3", "1.21.4"] as const;
 export const MIN_JAVA_MAJOR = 25;
+
+export interface JavaVersionRange {
+  minMajor: number;
+  maxMajor?: number;
+  preferredMajor: number;
+}
+
+export function getJavaVersionRange(mcVersion: string): JavaVersionRange {
+  const parts = mcVersion.split(".").map((n) => Number.parseInt(n, 10));
+  const major = parts[0] ?? 26;
+  const minor = parts[1] ?? 0;
+  const patch = parts[2] ?? 0;
+  if (major >= 26) {
+    return { minMajor: 25, preferredMajor: 25 };
+  }
+  if (major === 1 && (minor >= 21 || (minor === 20 && patch >= 5))) {
+    // NeoForge 21.x ASM 9.8 supports up to Java 25 (classfile 69); Java 21 LTS is ideal
+    return { minMajor: 21, maxMajor: 25, preferredMajor: 21 };
+  }
+  return { minMajor: 17, maxMajor: 21, preferredMajor: 17 };
+}
+
+export function getRequiredJavaMajor(mcVersion: string): number {
+  return getJavaVersionRange(mcVersion).minMajor;
+}
 
 export interface SpyglassPaths {
   root: string;

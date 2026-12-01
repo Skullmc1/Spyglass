@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-This repository is **Spyglass** — a local visual verification and showcase studio for AI agents developing **Minecraft 26.3** Paper plugins, Fabric mods, and NeoForge mods.
+This repository is **Spyglass** — a local visual verification and showcase studio for AI agents developing **Minecraft 26.3 and 1.21.4** Paper plugins, Fabric mods, and NeoForge mods.
 
 Read **[AGENTS.md](AGENTS.md)** for the full MCP tool schema reference, recommended visual verification loop, shotfile conventions, and architecture notes.
 

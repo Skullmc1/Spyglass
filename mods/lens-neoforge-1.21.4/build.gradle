@@ -1,0 +1,90 @@
+plugins {
+    id 'java'
+    id 'net.neoforged.moddev' version '2.0.149'
+}
+
+group = 'dev.spyglass'
+version = '0.2.0'
+
+base {
+    archivesName = 'spyglass-lens-neoforge-1.21.4'
+}
+
+repositories {
+    mavenCentral()
+    maven {
+        name = 'NeoForged'
+        url = 'https://maven.neoforged.net/releases'
+    }
+}
+
+neoForge {
+    version = '21.4.161'
+}
+
+def syncSharedSources = tasks.register('syncSharedSources', Sync) {
+    into layout.buildDirectory.dir('generated-shared/java')
+    from('../lens/src/main/java') {
+        include 'dev/spyglass/lens/LensBootstrap.java'
+        include 'dev/spyglass/lens/LensCamera.java'
+        include 'dev/spyglass/lens/LensTelemetry.java'
+        include 'dev/spyglass/lens/LensVirtualMouse.java'
+        include 'dev/spyglass/lens/LensWebSocketServer.java'
+        include 'dev/spyglass/lens/mixin/AbstractContainerScreenAccessor.java'
+        include 'dev/spyglass/lens/mixin/BossHealthOverlayAccessor.java'
+    }
+    from('../lens-1.21.4/src/main/java')
+}
+
+sourceSets {
+    main {
+        java {
+            srcDir syncSharedSources
+        }
+        resources {
+            srcDir '../lens-1.21.4/src/main/resources'
+            exclude 'fabric.mod.json'
+        }
+    }
+}
+
+tasks.named('compileJava') {
+    dependsOn syncSharedSources
+}
+
+dependencies {
+    implementation 'org.java-websocket:Java-WebSocket:1.6.0'
+    jarJar 'org.java-websocket:Java-WebSocket:1.6.0'
+}
+
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand 'version': project.version
+    }
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(JavaVersion.current().majorVersion as int)
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 21
+}
+
+def currentJavaExe = org.gradle.internal.jvm.Jvm.current().javaExecutable
+tasks.configureEach { task ->
+    ['javaExecutable', 'toolsJavaExecutable'].each { propName ->
+        if (task.hasProperty(propName)) {
+            def prop = task.property(propName)
+            if (prop instanceof org.gradle.api.file.RegularFileProperty) {
+                prop.set(currentJavaExe)
+            } else if (prop instanceof org.gradle.api.provider.Property) {
+                prop.set(currentJavaExe.absolutePath)
+            }
+        }
+    }
+}

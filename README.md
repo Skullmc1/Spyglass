@@ -1,8 +1,15 @@
 # Spyglass
 
-**Visual verification and automated showcase studio for AI agents developing Minecraft 26.3 Paper plugins, Fabric mods, and NeoForge mods.**
+**Visual verification and automated showcase studio for AI agents developing Minecraft 26.3 and 1.21.4 Paper plugins, Fabric mods, and NeoForge mods.**
 
-AI coding agents can compile Java plugins and mods and run unit tests, but they are blind to what players actually see—missing textures, clipped tooltips, leaked MiniMessage tags, misaligned chest GUIs, broken block models/holograms, and messy chat/HUD overlays. **Spyglass** closes that loop locally: it manages its own **Minecraft 26.3** client, **Fabric**, **NeoForge**, and **Paper 26.3** runtimes, renders directly from Minecraft's framebuffer, extracts structured UI telemetry, runs automated visual/text linters, diffs against golden baselines, and produces showcase-ready marketing cards and orbital WebP/GIF/MP4 turntables.
+AI coding agents can compile Java plugins and mods and run unit tests, but they are blind to what players actually see—missing textures, clipped tooltips, leaked MiniMessage tags, misaligned chest GUIs, broken block models/holograms, and messy chat/HUD overlays. **Spyglass** closes that loop locally: it manages its own **Minecraft 26.3 & 1.21.4** clients, **Fabric**, **NeoForge**, **Paper**, and **Adoptium Temurin JDK** runtimes, renders directly from Minecraft's framebuffer, extracts structured UI telemetry, runs automated visual/text linters, diffs against golden baselines, and produces showcase-ready marketing cards and orbital WebP/GIF/MP4 turntables.
+
+### Supported Matrix
+
+| Minecraft Version | Paper | Fabric | NeoForge | Java Runtime |
+| :--- | :---: | :---: | :---: | :--- |
+| **`26.3`** *(default)* | Supported | Supported | Supported | Java 25+ |
+| **`1.21.4`** | Supported | Supported | Supported | Java 21–25 *(auto-provisions Temurin 21 if needed)* |
 
 ---
 
@@ -55,6 +62,12 @@ Tested across **Farmer's Delight Refabricated**, **AppleSkin**, **Traveler's Bac
 **Automated BSL Shaders + Custom Resource Pack Orbital Turntable (`record_orbit` -> WebP):**
 
 ![BSL Shaders Studio Orbit](docs/showcase/bsl-shaders-orbit.webp)
+
+#### Multi-Version Matrix Verified (`1.21.4` alongside `26.3`)
+
+| Paper 1.21.4 — AuraSkills Marketing Card | NeoForge 1.21.4 — Traveler's Backpack + Jade (Auto Temurin 21) |
+| :---: | :---: |
+| ![Paper 1.21.4 AuraSkills Card](docs/showcase/paper-1214-auraskills-card.png) | ![NeoForge 1.21.4 Backpacks HUD](docs/showcase/neoforge-1214-backpacks-hud.png) |
 
 ---
 
@@ -145,12 +158,15 @@ pnpm install
 pnpm build
 pnpm test
 
-# 2. Check your environment and pre-download MC 26.3, Fabric, NeoForge, and Paper 26.3 into ~/.spyglass/
-pnpm spyglass doctor --provision
+# 2. Check your environment and pre-download MC, Fabric, NeoForge, and Paper into ~/.spyglass/
+pnpm spyglass doctor --provision                # MC 26.3 (default)
+pnpm spyglass doctor --mc 1.21.4 --provision    # MC 1.21.4 + auto Temurin JDK 21 if needed
 
-# 3. Build the in-game Fabric & NeoForge 26.3 Lens mods (and optional Paper demo fixture)
+# 3. Build the in-game Lens mods (26.3 and optional 1.21.4) + demo fixture
 ./mods/lens/gradlew -p mods/lens build
 ./mods/lens-neoforge/gradlew -p mods/lens-neoforge build
+./mods/lens-1.21.4/gradlew -p mods/lens-1.21.4 build
+./mods/lens-neoforge-1.21.4/gradlew -p mods/lens-neoforge-1.21.4 build
 ./fixtures/demo-plugin/gradlew -p fixtures/demo-plugin build
 
 # 4. Run the built-in Paper, Fabric, and NeoForge verification suites
@@ -318,8 +334,10 @@ Spyglass/
 │   ├── mcp/               # Persistent SpyglassSessionManager (Paper/Fabric/NeoForge), YAML runner & stdio MCP server
 │   └── cli/               # `spyglass` CLI entry point
 ├── mods/
-│   ├── lens/              # Java 25 Fabric 26.3 Lens mod + shared loader-agnostic RPC core & Mixins
-│   └── lens-neoforge/     # Java 25 NeoForge 26.3 Lens mod (shares core & Mixins from mods/lens)
+│   ├── lens/                  # Java 25 Fabric 26.3 Lens mod + shared loader-agnostic core & Mixins
+│   ├── lens-neoforge/         # Java 25 NeoForge 26.3 Lens mod (shares core & Mixins from mods/lens)
+│   ├── lens-1.21.4/           # Java 21 Fabric 1.21.4 Lens mod (Mojang mappings, remapped)
+│   └── lens-neoforge-1.21.4/  # Java 21 NeoForge 1.21.4 Lens mod (shares 1.21.4 router & core)
 ├── fixtures/
 │   └── demo-plugin/       # Sample Paper 26.3 plugin + spyglass.yaml & showcase.yaml test suites
 ├── docs/

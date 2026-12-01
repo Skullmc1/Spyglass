@@ -1,0 +1,20 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.spyglass.lens.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "AbstractContainerScreenAccessor",
+    "BossHealthOverlayAccessor",
+    "CameraMixin",
+    "GameRendererMixin",
+    "GuiMixin",
+    "InputConstantsMixin",
+    "MinecraftMixin",
+    "MouseHandlerMixin",
+    "TextDisplayAccessor"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
