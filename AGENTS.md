@@ -10,14 +10,19 @@ This guide is for AI coding agents (Antigravity, Claude Code, Cursor, Codex, Ope
 
 ### 1. Registering the Spyglass MCP Server
 
-Zero-config (auto-fetches prebuilt Lens JARs with SHA-256 verification from GitHub Releases into `~/.spyglass/lens/`):
+Zero-config (downloads the 60 KB `spyglass.tgz` release bundle and auto-fetches prebuilt Lens JARs with SHA-256 verification from GitHub Releases into `~/.spyglass/lens/`):
 
 ```json
 {
   "mcpServers": {
     "spyglass": {
       "command": "npx",
-      "args": ["--yes", "github:Skullmc1/Spyglass", "mcp"]
+      "args": [
+        "--yes",
+        "--allow-remote=root",
+        "https://github.com/Skullmc1/Spyglass/releases/latest/download/spyglass.tgz",
+        "mcp"
+      ]
     }
   }
 }
@@ -39,7 +44,7 @@ Or from a local clone (`pnpm install && pnpm build`):
 Alternatively, invoke the CLI directly from any plugin or mod repository:
 
 ```bash
-npx --yes github:Skullmc1/Spyglass run spyglass.yaml
+npx --yes --allow-remote=root https://github.com/Skullmc1/Spyglass/releases/latest/download/spyglass.tgz run spyglass.yaml
 ```
 
 ### 2. Recommended AI Visual Verification Loop

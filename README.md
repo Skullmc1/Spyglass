@@ -165,14 +165,18 @@ flowchart LR
 
 ### Option A — Zero-Config One-Command Usage (No Clone or Gradle Needed)
 
+Runs directly from the 60 KB `spyglass.tgz` GitHub Release tarball (and auto-fetches prebuilt Lens JARs into `~/.spyglass/lens/`):
+
 ```bash
 # Check environment and pre-download MC 26.3 + Fabric/NeoForge/Paper + prebuilt Lens JARs
-npx --yes github:Skullmc1/Spyglass doctor --provision
+npx --yes --allow-remote=root https://github.com/Skullmc1/Spyglass/releases/latest/download/spyglass.tgz doctor --provision
 
 # Scaffold & run a shotfile inside any Paper plugin, Fabric mod, or NeoForge mod repo
-npx --yes github:Skullmc1/Spyglass init
-npx --yes github:Skullmc1/Spyglass run spyglass.yaml
+npx --yes --allow-remote=root https://github.com/Skullmc1/Spyglass/releases/latest/download/spyglass.tgz init
+npx --yes --allow-remote=root https://github.com/Skullmc1/Spyglass/releases/latest/download/spyglass.tgz run spyglass.yaml
 ```
+
+> **Tip:** You can also install it globally once (`npm i -g --allow-remote=root https://github.com/Skullmc1/Spyglass/releases/latest/download/spyglass.tgz`) and then run plain `spyglass doctor`, `spyglass run`, or `spyglass mcp` anywhere. *(On npm ≤ 11, `--allow-remote=root` is optional; npm 12+ requires it for non-registry tarball URLs.)*
 
 ### Option B — From Source (Contributors)
 
@@ -331,7 +335,12 @@ Add Spyglass to your MCP client config (Antigravity, Claude Code, Cursor, Codex,
   "mcpServers": {
     "spyglass": {
       "command": "npx",
-      "args": ["--yes", "github:Skullmc1/Spyglass", "mcp"]
+      "args": [
+        "--yes",
+        "--allow-remote=root",
+        "https://github.com/Skullmc1/Spyglass/releases/latest/download/spyglass.tgz",
+        "mcp"
+      ]
     }
   }
 }

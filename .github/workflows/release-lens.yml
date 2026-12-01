@@ -60,10 +60,13 @@ jobs:
           ./mods/lens-1.21.4/gradlew -p mods/lens-1.21.4 build --no-daemon
           ./mods/lens-neoforge-1.21.4/gradlew -p mods/lens-neoforge-1.21.4 build --no-daemon
 
-      - name: Stage canonical Lens JARs and SHA-256 manifest
+      - name: Stage canonical Lens JARs, SHA-256 manifest, and npm tarball
         env:
           SPYGLASS_RELEASE_VERSION: ${{ inputs.tag || github.ref_name }}
-        run: node scripts/stage-lens-release.mjs dist/release-assets
+        run: |
+          node scripts/stage-lens-release.mjs dist/release-assets
+          npm pack --pack-destination dist/release-assets
+          cp dist/release-assets/skullmc-spyglass-*.tgz dist/release-assets/spyglass.tgz
 
       - name: Publish GitHub Release with prebuilt Lens JARs
         env:
