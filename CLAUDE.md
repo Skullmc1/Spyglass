@@ -27,8 +27,8 @@ pnpm spyglass smoke-neoforge
 
 ### Register Spyglass as an MCP Server in Claude Code
 ```bash
-# Zero-config (downloads 60 KB spyglass.tgz & auto-fetches prebuilt Lens JARs from GitHub Releases)
-claude mcp add spyglass -- npx --yes --allow-remote=root https://github.com/Skullmc1/Spyglass/releases/latest/download/spyglass.tgz mcp
+# Zero-config via npm (auto-fetches prebuilt Lens JARs from GitHub Releases)
+claude mcp add spyglass -- npx -y spyglass-mc mcp
 
 # Or from a local clone
 claude mcp add spyglass -- node /absolute/path/to/Spyglass/bin/spyglass.mjs mcp

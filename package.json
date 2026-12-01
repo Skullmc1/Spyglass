@@ -1,15 +1,32 @@
 {
-  "name": "@skullmc/spyglass",
+  "name": "spyglass-mc",
   "version": "0.2.0",
   "description": "Local visual verification and automated showcase studio for AI agents building Minecraft Paper plugins, Fabric mods, and NeoForge mods.",
+  "keywords": [
+    "minecraft",
+    "paper",
+    "fabric",
+    "neoforge",
+    "mcp",
+    "ai-agents",
+    "visual-testing",
+    "screenshots",
+    "shaders",
+    "spyglass"
+  ],
+  "homepage": "https://github.com/Skullmc1/Spyglass#readme",
+  "bugs": {
+    "url": "https://github.com/Skullmc1/Spyglass/issues"
+  },
   "license": "MIT",
   "type": "module",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Skullmc1/Spyglass.git"
+    "url": "git+https://github.com/Skullmc1/Spyglass.git"
   },
   "bin": {
-    "spyglass": "./bin/spyglass.mjs"
+    "spyglass-mc": "bin/spyglass.mjs",
+    "spyglass": "bin/spyglass.mjs"
   },
   "files": [
     "bin/spyglass.mjs",

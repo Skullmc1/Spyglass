@@ -66,7 +66,7 @@ jobs:
         run: |
           node scripts/stage-lens-release.mjs dist/release-assets
           npm pack --pack-destination dist/release-assets
-          cp dist/release-assets/skullmc-spyglass-*.tgz dist/release-assets/spyglass.tgz
+          cp dist/release-assets/spyglass-mc-*.tgz dist/release-assets/spyglass.tgz
 
       - name: Publish GitHub Release with prebuilt Lens JARs
         env:
