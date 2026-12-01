@@ -1,0 +1,827 @@
+package dev.spyglass.lens;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
+import com.google.gson.JsonObject;
+import com.mojang.blaze3d.platform.NativeImage;
+import com.mojang.blaze3d.platform.Window;
+import dev.spyglass.lens.mixin.AbstractContainerScreenAccessor;
+import dev.spyglass.lens.mixin.BossHealthOverlayAccessor;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Comparator;
+import java.util.Deque;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BiConsumer;
+import net.minecraft.SharedConstants;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.Screenshot;
+import net.minecraft.client.gui.components.LerpingBossEvent;
+import net.minecraft.client.gui.screens.ConnectScreen;
+import net.minecraft.client.gui.screens.DisconnectedScreen;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.client.multiplayer.ServerData;
+import net.minecraft.client.multiplayer.resolver.ServerAddress;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Display;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.decoration.ArmorStand;
+import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.CustomModelData;
+import net.minecraft.world.item.component.ItemLore;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.scores.DisplaySlot;
+import net.minecraft.world.scores.Objective;
+import net.minecraft.world.scores.PlayerScoreEntry;
+import net.minecraft.world.scores.Scoreboard;
+
+public final class LensRpcRouter {
+    private final List<PendingWait> waiters = new CopyOnWriteArrayList<>();
+    private final List<PendingCapture> pendingCaptures = new CopyOnWriteArrayList<>();
+    private final Deque<String> warnings = new ArrayDeque<>();
+    private BiConsumer<String, JsonObject> eventSink = (ev, payload) -> {};
+    private volatile CompletableFuture<JsonElement> pendingConnect;
+    private volatile String pendingServerAddress;
+
+    public void setEventSink(BiConsumer<String, JsonObject> sink) {
+        this.eventSink = sink;
+    }
+
+    public CompletableFuture<JsonElement> handle(String method, JsonObject params) {
+        return switch (method) {
+            case "ping" -> runOnClient(this::handlePing);
+            case "connect" -> handleConnect(params);
+            case "disconnect" -> runOnClient(this::handleDisconnect);
+            case "get_state" -> runOnClient(this::handleGetState);
+            case "send_command" -> runOnClient(client -> handleSendCommand(client, params));
+            case "wait_ready" -> handleWaitReady(params);
+            case "capture" -> handleCapture(params);
+            case "click_slot" -> runOnClient(client -> handleClickSlot(client, params));
+            case "hover_slot" -> runOnClient(client -> handleHoverSlot(client, params));
+            case "clear_hover" -> runOnClient(client -> handleClearHover());
+            case "close_screen" -> runOnClient(this::handleCloseScreen);
+            case "set_camera" -> runOnClient(client -> handleSetCamera(params));
+            case "reset_camera" -> runOnClient(client -> handleResetCamera());
+            case "use_item" -> runOnClient(client -> handleUseItem(client, params));
+            case "clear_chat" -> runOnClient(this::handleClearChat);
+            default -> CompletableFuture.failedFuture(
+                    new LensWebSocketServer.LensRpcException("METHOD_NOT_FOUND", "Unknown method: " + method)
+            );
+        };
+    }
+
+    public void onServerJoined(Minecraft client) {
+        JsonObject payload = new JsonObject();
+        payload.addProperty("serverAddress", currentServerAddress(client));
+        if (client.player != null) {
+            payload.addProperty("playerName", client.player.getGameProfile().name());
+        }
+        eventSink.accept("connected", payload);
+
+        CompletableFuture<JsonElement> connectFuture = this.pendingConnect;
+        if (connectFuture != null && !connectFuture.isDone()) {
+            this.pendingConnect = null;
+            JsonObject res = new JsonObject();
+            res.addProperty("connected", true);
+            res.addProperty(
+                    "serverAddress",
+                    pendingServerAddress != null ? pendingServerAddress : currentServerAddress(client)
+            );
+            res.addProperty(
+                    "playerName",
+                    client.player != null ? client.player.getGameProfile().name() : client.getUser().getName()
+            );
+            connectFuture.complete(res);
+        }
+    }
+
+    public void onServerDisconnected(Minecraft client) {
+        eventSink.accept("disconnected", new JsonObject());
+    }
+
+    public void onClientTick(Minecraft client) {
+        if (client.gui != null && client.gui.toastManager() != null) {
+            client.gui.toastManager().clear();
+        }
+
+        CompletableFuture<JsonElement> connectFuture = this.pendingConnect;
+        if (connectFuture != null && !connectFuture.isDone() && client.gui.screen() instanceof DisconnectedScreen ds) {
+            this.pendingConnect = null;
+            connectFuture.completeExceptionally(new LensWebSocketServer.LensRpcException(
+                    "CONNECT_FAILED",
+                    "Disconnected while connecting: " + ds.getTitle().getString()
+            ));
+        }
+
+        // Process frame-synced captures
+        for (PendingCapture cap : pendingCaptures) {
+            if (cap.remainingTicks > 0) {
+                cap.remainingTicks--;
+                continue;
+            }
+            pendingCaptures.remove(cap);
+            executeCaptureNow(client, cap);
+        }
+
+        // Process ready waiters
+        Iterator<PendingWait> it = waiters.iterator();
+        while (it.hasNext()) {
+            PendingWait w = it.next();
+            long elapsed = System.currentTimeMillis() - w.startMs;
+            if (elapsed > w.timeoutMs) {
+                waiters.remove(w);
+                w.future.completeExceptionally(
+                        new LensWebSocketServer.LensRpcException("TIMEOUT", "Timed out waiting for client ready state")
+                );
+                continue;
+            }
+
+            boolean rpOk = !w.waitForResourcePack || client.gui.overlay() == null;
+            boolean inWorldOk = client.level != null && client.player != null;
+            int pendingChunks = pendingChunkBuilds(client);
+            boolean chunksOk = !w.waitForChunks || pendingChunks == 0;
+
+            if (rpOk && inWorldOk && chunksOk) {
+                w.settledTicks++;
+                if (w.settledTicks >= w.settleFrames) {
+                    waiters.remove(w);
+                    JsonObject res = new JsonObject();
+                    res.addProperty("ready", true);
+                    res.addProperty("elapsedMs", elapsed);
+                    res.addProperty("pendingChunkBuilds", pendingChunks);
+                    w.future.complete(res);
+                }
+            } else {
+                w.settledTicks = 0;
+            }
+        }
+    }
+
+    private CompletableFuture<JsonElement> runOnClient(java.util.function.Function<Minecraft, JsonElement> fn) {
+        CompletableFuture<JsonElement> future = new CompletableFuture<>();
+        Minecraft client = Minecraft.getInstance();
+        client.execute(() -> {
+            try {
+                future.complete(fn.apply(client));
+            } catch (Exception e) {
+                future.completeExceptionally(e);
+            }
+        });
+        return future;
+    }
+
+    private JsonElement handlePing(Minecraft client) {
+        JsonObject res = new JsonObject();
+        res.addProperty("protocolVersion", SpyglassLensMod.PROTOCOL_VERSION);
+        res.addProperty("mcVersion", SharedConstants.getCurrentVersion().name());
+        res.addProperty("modVersion", SpyglassLensMod.MOD_VERSION);
+        res.addProperty("inWorld", client.level != null && client.player != null);
+        String addr = currentServerAddress(client);
+        if (addr != null) res.addProperty("serverAddress", addr); else res.add("serverAddress", JsonNull.INSTANCE);
+        Screen screen = client.gui.screen();
+        if (screen != null) res.addProperty("screenClass", screen.getClass().getName()); else res.add("screenClass", JsonNull.INSTANCE);
+        return res;
+    }
+
+    private CompletableFuture<JsonElement> handleConnect(JsonObject params) {
+        String host = params.get("host").getAsString();
+        int port = params.get("port").getAsInt();
+        String address = host + ":" + port;
+
+        CompletableFuture<JsonElement> future = new CompletableFuture<>();
+        Minecraft client = Minecraft.getInstance();
+        client.execute(() -> {
+            try {
+                LensVirtualMouse.clear();
+                if (client.level != null) {
+                    client.disconnect(new TitleScreen(), false);
+                }
+                this.pendingServerAddress = address;
+                this.pendingConnect = future;
+                ServerData data = new ServerData("Spyglass", address, ServerData.Type.OTHER);
+                data.setResourcePackStatus(ServerData.ServerPackStatus.ENABLED);
+                ConnectScreen.startConnecting(
+                        new TitleScreen(),
+                        client,
+                        new ServerAddress(host, port),
+                        data,
+                        false,
+                        null
+                );
+            } catch (Exception e) {
+                this.pendingConnect = null;
+                future.completeExceptionally(e);
+            }
+        });
+        return future;
+    }
+
+    private JsonElement handleDisconnect(Minecraft client) {
+        LensVirtualMouse.clear();
+        if (client.level != null) {
+            client.disconnect(new TitleScreen(), false);
+        } else {
+            client.gui.setScreen(new TitleScreen());
+        }
+        JsonObject res = new JsonObject();
+        res.addProperty("disconnected", true);
+        return res;
+    }
+
+    private JsonElement handleSendCommand(Minecraft client, JsonObject params) {
+        if (client.player == null || client.player.connection == null) {
+            throw new LensWebSocketServer.LensRpcException("NOT_IN_WORLD", "Player is not in a world");
+        }
+        String raw = params.get("command").getAsString().trim();
+        String cmd = raw.startsWith("/") ? raw.substring(1) : raw;
+        client.player.connection.sendCommand(cmd);
+        JsonObject res = new JsonObject();
+        res.addProperty("sent", true);
+        return res;
+    }
+
+    private JsonElement handleClickSlot(Minecraft client, JsonObject params) {
+        Screen screen = client.gui.screen();
+        if (!(screen instanceof AbstractContainerScreen<?> containerScreen) || client.gameMode == null || client.player == null) {
+            throw new LensWebSocketServer.LensRpcException("NO_CONTAINER_SCREEN", "No container GUI is currently open");
+        }
+        int slotIndex = params.get("slot").getAsInt();
+        var menu = containerScreen.getMenu();
+        if (slotIndex < 0 || slotIndex >= menu.slots.size()) {
+            throw new LensWebSocketServer.LensRpcException(
+                    "INVALID_SLOT",
+                    "Slot " + slotIndex + " out of range (0.." + (menu.slots.size() - 1) + ")"
+            );
+        }
+
+        String btn = params.has("button") ? params.get("button").getAsString() : "left";
+        int buttonNum;
+        ContainerInput inputType;
+        switch (btn) {
+            case "right" -> { buttonNum = 1; inputType = ContainerInput.PICKUP; }
+            case "shift_left" -> { buttonNum = 0; inputType = ContainerInput.QUICK_MOVE; }
+            case "shift_right" -> { buttonNum = 1; inputType = ContainerInput.QUICK_MOVE; }
+            case "middle" -> { buttonNum = 2; inputType = ContainerInput.CLONE; }
+            case "drop" -> { buttonNum = 0; inputType = ContainerInput.THROW; }
+            default -> { buttonNum = 0; inputType = ContainerInput.PICKUP; }
+        }
+
+        client.gameMode.handleContainerInput(menu.containerId, slotIndex, buttonNum, inputType, client.player);
+
+        JsonObject res = new JsonObject();
+        res.addProperty("clicked", true);
+        res.addProperty("slot", slotIndex);
+        return res;
+    }
+
+    private JsonElement handleHoverSlot(Minecraft client, JsonObject params) {
+        Screen screen = client.gui.screen();
+        if (!(screen instanceof AbstractContainerScreen<?> containerScreen)) {
+            throw new LensWebSocketServer.LensRpcException("NO_CONTAINER_SCREEN", "No container GUI is currently open");
+        }
+        int slotIndex = params.get("slot").getAsInt();
+        var menu = containerScreen.getMenu();
+        if (slotIndex < 0 || slotIndex >= menu.slots.size()) {
+            throw new LensWebSocketServer.LensRpcException(
+                    "INVALID_SLOT",
+                    "Slot " + slotIndex + " out of range (0.." + (menu.slots.size() - 1) + ")"
+            );
+        }
+
+        AbstractContainerScreenAccessor acc = (AbstractContainerScreenAccessor) containerScreen;
+        Slot slot = menu.slots.get(slotIndex);
+        double mouseX = acc.spyglass$getLeftPos() + slot.x + 8.0;
+        double mouseY = acc.spyglass$getTopPos() + slot.y + 8.0;
+        LensVirtualMouse.set(mouseX, mouseY);
+
+        ItemStack stack = slot.getItem();
+        JsonObject res = new JsonObject();
+        res.addProperty("hovered", true);
+        res.addProperty("slot", slotIndex);
+        res.addProperty("mouseX", mouseX);
+        res.addProperty("mouseY", mouseY);
+        if (!stack.isEmpty()) {
+            res.addProperty("itemName", stack.getHoverName().getString());
+            res.add("lore", extractLoreJson(stack));
+        } else {
+            res.add("itemName", JsonNull.INSTANCE);
+            res.add("lore", new JsonArray());
+        }
+        return res;
+    }
+
+    private JsonElement handleClearHover() {
+        LensVirtualMouse.clear();
+        JsonObject res = new JsonObject();
+        res.addProperty("cleared", true);
+        return res;
+    }
+
+    private JsonElement handleCloseScreen(Minecraft client) {
+        LensVirtualMouse.clear();
+        boolean closed = false;
+        if (client.player != null && client.gui.screen() != null) {
+            client.player.closeContainer();
+            client.gui.setScreen(null);
+            closed = true;
+        }
+        JsonObject res = new JsonObject();
+        res.addProperty("closed", closed);
+        return res;
+    }
+
+    private JsonElement handleSetCamera(JsonObject params) {
+        double x = params.get("x").getAsDouble();
+        double y = params.get("y").getAsDouble();
+        double z = params.get("z").getAsDouble();
+        float yaw = params.get("yaw").getAsFloat();
+        float pitch = params.get("pitch").getAsFloat();
+        Float fov = params.has("fov") && !params.get("fov").isJsonNull()
+                ? params.get("fov").getAsFloat()
+                : null;
+        boolean hideHand = !params.has("hideHand") || params.get("hideHand").getAsBoolean();
+
+        LensCamera.set(x, y, z, yaw, pitch, fov, hideHand);
+
+        JsonObject res = new JsonObject();
+        res.addProperty("active", true);
+        res.addProperty("x", x);
+        res.addProperty("y", y);
+        res.addProperty("z", z);
+        res.addProperty("yaw", yaw);
+        res.addProperty("pitch", pitch);
+        if (fov != null) res.addProperty("fov", fov); else res.add("fov", JsonNull.INSTANCE);
+        return res;
+    }
+
+    private JsonElement handleResetCamera() {
+        LensCamera.reset();
+        JsonObject res = new JsonObject();
+        res.addProperty("active", false);
+        return res;
+    }
+
+    private JsonElement handleUseItem(Minecraft client, JsonObject params) {
+        if (client.player == null || client.gameMode == null) {
+            throw new LensWebSocketServer.LensRpcException("NOT_IN_WORLD", "Player is not in a world");
+        }
+        if (params.has("slot") && !params.get("slot").isJsonNull()) {
+            int slot = params.get("slot").getAsInt();
+            if (slot >= 0 && slot <= 8) {
+                client.player.getInventory().setSelectedSlot(slot);
+            }
+        }
+        String handStr = params.has("hand") ? params.get("hand").getAsString() : "main";
+        InteractionHand hand = "off".equalsIgnoreCase(handStr)
+                ? InteractionHand.OFF_HAND
+                : InteractionHand.MAIN_HAND;
+        InteractionResult result = client.gameMode.useItem(client.player, hand);
+        JsonObject res = new JsonObject();
+        res.addProperty("used", true);
+        res.addProperty("result", result.toString());
+        return res;
+    }
+
+    private JsonElement handleClearChat(Minecraft client) {
+        if (client.gui != null && client.gui.hud != null && client.gui.hud.getChat() != null) {
+            client.gui.hud.getChat().clearMessages(false);
+        }
+        JsonObject res = new JsonObject();
+        res.addProperty("cleared", true);
+        return res;
+    }
+
+    private CompletableFuture<JsonElement> handleWaitReady(JsonObject params) {
+        boolean waitForChunks = !params.has("waitForChunks") || params.get("waitForChunks").getAsBoolean();
+        boolean waitForRp = !params.has("waitForResourcePack") || params.get("waitForResourcePack").getAsBoolean();
+        int settleFrames = params.has("settleFrames") ? params.get("settleFrames").getAsInt() : 3;
+        long timeoutMs = params.has("timeoutMs") ? params.get("timeoutMs").getAsLong() : 20_000L;
+
+        CompletableFuture<JsonElement> future = new CompletableFuture<>();
+        waiters.add(new PendingWait(future, System.currentTimeMillis(), timeoutMs, waitForChunks, waitForRp, Math.max(1, settleFrames)));
+        return future;
+    }
+
+    private CompletableFuture<JsonElement> handleCapture(JsonObject params) {
+        boolean hideHud = params.has("hideHud") && params.get("hideHud").getAsBoolean();
+        boolean hideHand = params.has("hideHand") && params.get("hideHand").getAsBoolean();
+        int settleTicks = params.has("settleTicks") ? Math.max(0, params.get("settleTicks").getAsInt()) : 2;
+        CompletableFuture<JsonElement> future = new CompletableFuture<>();
+        Minecraft client = Minecraft.getInstance();
+
+        client.execute(() -> {
+            boolean toggledHud = false;
+            boolean prevHideHand = LensCamera.isHideHand() && !LensCamera.isActive();
+            try {
+                if (hideHand && !LensCamera.isActive()) {
+                    LensCamera.setHideHand(true);
+                }
+                if (hideHud && !client.gui.hud.isHidden()) {
+                    client.gui.hud.toggle();
+                    toggledHud = true;
+                }
+                PendingCapture cap = new PendingCapture(future, toggledHud, hideHand && !prevHideHand && !LensCamera.isActive(), settleTicks);
+                if (settleTicks == 0) {
+                    executeCaptureNow(client, cap);
+                } else {
+                    pendingCaptures.add(cap);
+                }
+            } catch (Exception e) {
+                if (toggledHud && client.gui.hud.isHidden()) {
+                    client.gui.hud.toggle();
+                }
+                if (hideHand && !prevHideHand && !LensCamera.isActive()) {
+                    LensCamera.setHideHand(false);
+                }
+                future.completeExceptionally(e);
+            }
+        });
+        return future;
+    }
+
+    private void executeCaptureNow(Minecraft client, PendingCapture cap) {
+        try {
+            JsonObject regions = computeRegions(client);
+            JsonElement guiBounds = regions.has("gui") ? regions.get("gui") : JsonNull.INSTANCE;
+            int guiScale = client.getWindow().getGuiScale();
+
+            Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), nativeImage -> {
+                try (NativeImage img = nativeImage) {
+                    byte[] pngBytes = encodePng(img);
+                    JsonObject res = new JsonObject();
+                    res.addProperty("mimeType", "image/png");
+                    res.addProperty("width", img.getWidth());
+                    res.addProperty("height", img.getHeight());
+                    res.addProperty("guiScale", guiScale);
+                    res.addProperty("base64", Base64.getEncoder().encodeToString(pngBytes));
+                    res.add("bounds", guiBounds);
+                    res.add("regions", regions);
+                    cap.future.complete(res);
+                } catch (Exception e) {
+                    cap.future.completeExceptionally(e);
+                } finally {
+                    if (cap.restoreHud || cap.restoreHand) {
+                        client.execute(() -> {
+                            if (cap.restoreHud && client.gui.hud.isHidden()) {
+                                client.gui.hud.toggle();
+                            }
+                            if (cap.restoreHand && !LensCamera.isActive()) {
+                                LensCamera.setHideHand(false);
+                            }
+                        });
+                    }
+                }
+            });
+        } catch (Exception e) {
+            if (cap.restoreHud && client.gui.hud.isHidden()) {
+                client.gui.hud.toggle();
+            }
+            if (cap.restoreHand && !LensCamera.isActive()) {
+                LensCamera.setHideHand(false);
+            }
+            cap.future.completeExceptionally(e);
+        }
+    }
+
+    private JsonObject computeRegions(Minecraft client) {
+        Window w = client.getWindow();
+        int fbW = w.getWidth();
+        int fbH = w.getHeight();
+        int scale = Math.max(1, w.getGuiScale());
+        JsonObject regions = new JsonObject();
+        regions.add("full", box(0, 0, fbW, fbH));
+
+        Screen screen = client.gui.screen();
+        if (screen instanceof AbstractContainerScreen<?> containerScreen) {
+            AbstractContainerScreenAccessor acc = (AbstractContainerScreenAccessor) containerScreen;
+            regions.add("gui", box(
+                    acc.spyglass$getLeftPos() * scale,
+                    acc.spyglass$getTopPos() * scale,
+                    acc.spyglass$getImageWidth() * scale,
+                    acc.spyglass$getImageHeight() * scale
+            ));
+        }
+
+        // Standard HUD regions in framebuffer pixels
+        int hotbarW = 184 * scale;
+        int hotbarH = 26 * scale;
+        regions.add("hotbar", box((fbW - hotbarW) / 2, Math.max(0, fbH - hotbarH), hotbarW, hotbarH));
+
+        int chatW = Math.min(fbW, 340 * scale);
+        int chatH = Math.min(fbH, 200 * scale);
+        int chatBottomMargin = 36 * scale;
+        regions.add("chat", box(0, Math.max(0, fbH - chatH - chatBottomMargin), chatW, chatH));
+
+        int sbW = Math.min(fbW, 200 * scale);
+        int sbH = Math.min(fbH, 220 * scale);
+        regions.add("scoreboard", box(Math.max(0, fbW - sbW), Math.max(0, (fbH - sbH) / 2), sbW, sbH));
+
+        int titleW = Math.min(fbW, 420 * scale);
+        int titleH = Math.min(fbH, 120 * scale);
+        regions.add("title", box((fbW - titleW) / 2, Math.max(0, fbH / 2 - titleH / 2 - 20 * scale), titleW, titleH));
+
+        int abW = Math.min(fbW, 360 * scale);
+        int abH = Math.min(fbH, 32 * scale);
+        regions.add("actionbar", box((fbW - abW) / 2, Math.max(0, fbH - 80 * scale), abW, abH));
+
+        return regions;
+    }
+
+    private static JsonObject box(int x, int y, int width, int height) {
+        JsonObject o = new JsonObject();
+        o.addProperty("x", Math.max(0, x));
+        o.addProperty("y", Math.max(0, y));
+        o.addProperty("width", Math.max(0, width));
+        o.addProperty("height", Math.max(0, height));
+        return o;
+    }
+
+    private JsonElement handleGetState(Minecraft client) {
+        Window w = client.getWindow();
+        int scale = Math.max(1, w.getGuiScale());
+
+        JsonObject res = new JsonObject();
+        res.addProperty("protocolVersion", SpyglassLensMod.PROTOCOL_VERSION);
+        res.addProperty("mcVersion", SharedConstants.getCurrentVersion().name());
+        res.addProperty("modVersion", SpyglassLensMod.MOD_VERSION);
+        res.addProperty("inWorld", client.level != null && client.player != null);
+        String addr = currentServerAddress(client);
+        if (addr != null) res.addProperty("serverAddress", addr); else res.add("serverAddress", JsonNull.INSTANCE);
+        res.addProperty("resourcePackLoading", client.gui.overlay() != null);
+        res.addProperty("pendingChunkBuilds", pendingChunkBuilds(client));
+        res.addProperty("fps", client.getFps());
+        res.addProperty("windowWidth", w.getWidth());
+        res.addProperty("windowHeight", w.getHeight());
+        res.addProperty("guiScale", scale);
+
+        if (client.player != null && client.level != null) {
+            JsonObject p = new JsonObject();
+            p.addProperty("name", client.player.getGameProfile().name());
+            p.addProperty("uuid", client.player.getStringUUID());
+            p.addProperty("x", client.player.getX());
+            p.addProperty("y", client.player.getY());
+            p.addProperty("z", client.player.getZ());
+            p.addProperty("yaw", client.player.getYRot());
+            p.addProperty("pitch", client.player.getXRot());
+            p.addProperty("dimension", client.level.dimension().identifier().toString());
+            p.addProperty("selectedHotbarSlot", client.player.getInventory().getSelectedSlot());
+            res.add("player", p);
+        } else {
+            res.add("player", JsonNull.INSTANCE);
+        }
+
+        Screen screen = client.gui.screen();
+        if (screen != null) {
+            JsonObject sc = new JsonObject();
+            sc.addProperty("className", screen.getClass().getName());
+            sc.addProperty("title", screen.getTitle().getString());
+            boolean isContainer = screen instanceof AbstractContainerScreen<?>;
+            sc.addProperty("isContainer", isContainer);
+            JsonArray slotsArr = new JsonArray();
+            if (screen instanceof AbstractContainerScreen<?> containerScreen) {
+                AbstractContainerScreenAccessor acc = (AbstractContainerScreenAccessor) containerScreen;
+                sc.add("bounds", box(
+                        acc.spyglass$getLeftPos() * scale,
+                        acc.spyglass$getTopPos() * scale,
+                        acc.spyglass$getImageWidth() * scale,
+                        acc.spyglass$getImageHeight() * scale
+                ));
+                var menu = containerScreen.getMenu();
+                sc.addProperty("slotCount", menu.slots.size());
+                for (int i = 0; i < menu.slots.size(); i++) {
+                    Slot slot = menu.slots.get(i);
+                    ItemStack stack = slot.getItem();
+                    if (stack.isEmpty()) continue;
+                    JsonObject si = new JsonObject();
+                    si.addProperty("slot", i);
+                    si.addProperty("itemId", BuiltInRegistries.ITEM.getKey(stack.getItem()).toString());
+                    si.addProperty("count", stack.getCount());
+                    si.addProperty("displayName", stack.getHoverName().getString());
+                    si.add("lore", extractLoreJson(stack));
+                    Identifier itemModel = stack.get(DataComponents.ITEM_MODEL);
+                    if (itemModel != null) si.addProperty("itemModel", itemModel.toString());
+                    CustomModelData cmd = stack.get(DataComponents.CUSTOM_MODEL_DATA);
+                    if (cmd != null && !cmd.floats().isEmpty()) {
+                        si.addProperty("customModelData", cmd.floats().getFirst());
+                    }
+                    si.addProperty("x", acc.spyglass$getLeftPos() + slot.x);
+                    si.addProperty("y", acc.spyglass$getTopPos() + slot.y);
+                    slotsArr.add(si);
+                }
+            } else {
+                sc.addProperty("slotCount", 0);
+                sc.add("bounds", JsonNull.INSTANCE);
+            }
+            sc.add("slots", slotsArr);
+            res.add("screen", sc);
+        } else {
+            res.add("screen", JsonNull.INSTANCE);
+        }
+
+        // Scoreboard
+        if (client.level != null) {
+            Scoreboard sb = client.level.getScoreboard();
+            Objective sidebar = sb.getDisplayObjective(DisplaySlot.SIDEBAR);
+            if (sidebar != null) {
+                JsonObject sbJson = new JsonObject();
+                sbJson.addProperty("title", sidebar.getDisplayName().getString());
+                JsonArray lines = new JsonArray();
+                List<PlayerScoreEntry> entries = new ArrayList<>(sb.listPlayerScores(sidebar));
+                entries.sort(Comparator.comparingInt(PlayerScoreEntry::value).reversed());
+                for (PlayerScoreEntry entry : entries) {
+                    lines.add(entry.ownerName().getString());
+                }
+                sbJson.add("lines", lines);
+                res.add("scoreboard", sbJson);
+            } else {
+                res.add("scoreboard", JsonNull.INSTANCE);
+            }
+        } else {
+            res.add("scoreboard", JsonNull.INSTANCE);
+        }
+
+        // Bossbars
+        JsonArray bossArr = new JsonArray();
+        if (client.gui != null && client.gui.hud != null && client.gui.hud.getBossOverlay() != null) {
+            Map<UUID, LerpingBossEvent> events =
+                    ((BossHealthOverlayAccessor) client.gui.hud.getBossOverlay()).spyglass$getEvents();
+            if (events != null) {
+                for (Map.Entry<UUID, LerpingBossEvent> entry : events.entrySet()) {
+                    LerpingBossEvent ev = entry.getValue();
+                    JsonObject b = new JsonObject();
+                    b.addProperty("id", entry.getKey().toString());
+                    b.addProperty("name", ev.getName().getString());
+                    b.addProperty("progress", ev.getProgress());
+                    b.addProperty("color", ev.getColor().getName());
+                    b.addProperty("overlay", ev.getOverlay().getName());
+                    bossArr.add(b);
+                }
+            }
+        }
+        res.add("bossbars", bossArr);
+
+        // Title & ActionBar
+        String t = LensTelemetry.getLastTitle();
+        String sub = LensTelemetry.getLastSubtitle();
+        if (t != null || sub != null) {
+            JsonObject titleObj = new JsonObject();
+            if (t != null) titleObj.addProperty("title", t); else titleObj.add("title", JsonNull.INSTANCE);
+            if (sub != null) titleObj.addProperty("subtitle", sub); else titleObj.add("subtitle", JsonNull.INSTANCE);
+            res.add("title", titleObj);
+        } else {
+            res.add("title", JsonNull.INSTANCE);
+        }
+        String ab = LensTelemetry.getLastActionBar();
+        if (ab != null) res.addProperty("actionbar", ab); else res.add("actionbar", JsonNull.INSTANCE);
+
+        // Recent Chat
+        JsonArray chatArr = new JsonArray();
+        for (String msg : LensTelemetry.getRecentChat()) {
+            chatArr.add(msg);
+        }
+        res.add("recentChat", chatArr);
+
+        // Nearby Display Entities & ArmorStands (holograms!)
+        JsonArray displaysArr = new JsonArray();
+        if (client.level != null && client.player != null) {
+            AABB searchBox = client.player.getBoundingBox().inflate(32.0);
+            List<Entity> found = client.level.getEntities(
+                    client.player,
+                    searchBox,
+                    e -> e instanceof Display || e instanceof ArmorStand
+            );
+            found.sort(Comparator.comparingDouble(e -> e.distanceToSqr(client.player)));
+            for (Entity e : found) {
+                JsonObject d = new JsonObject();
+                String type;
+                String text = null;
+                if (e instanceof Display.TextDisplay td) {
+                    type = "text_display";
+                    var rs = td.textRenderState();
+                    if (rs != null && rs.text() != null) {
+                        text = rs.text().getString();
+                    }
+                } else if (e instanceof Display.ItemDisplay) {
+                    type = "item_display";
+                } else if (e instanceof Display.BlockDisplay) {
+                    type = "block_display";
+                } else {
+                    type = "armor_stand";
+                    if (e.hasCustomName() && e.getCustomName() != null) {
+                        text = e.getCustomName().getString();
+                    }
+                }
+                d.addProperty("type", type);
+                d.addProperty("uuid", e.getStringUUID());
+                d.addProperty("x", e.getX());
+                d.addProperty("y", e.getY());
+                d.addProperty("z", e.getZ());
+                d.addProperty("distance", Math.sqrt(e.distanceToSqr(client.player)));
+                if (text != null) d.addProperty("text", text); else d.add("text", JsonNull.INSTANCE);
+                displaysArr.add(d);
+            }
+        }
+        res.add("nearbyDisplays", displaysArr);
+
+        JsonArray warnArr = new JsonArray();
+        for (String warn : warnings) warnArr.add(warn);
+        res.add("warnings", warnArr);
+        return res;
+    }
+
+    private static JsonArray extractLoreJson(ItemStack stack) {
+        JsonArray arr = new JsonArray();
+        ItemLore lore = stack.get(DataComponents.LORE);
+        if (lore != null) {
+            for (Component line : lore.lines()) {
+                arr.add(line.getString());
+            }
+        }
+        return arr;
+    }
+
+    private static int pendingChunkBuilds(Minecraft client) {
+        try {
+            if (client.levelRenderer != null && client.levelRenderer.sectionRenderDispatcher() != null) {
+                return Math.max(0, client.levelRenderer.sectionRenderDispatcher().getCompileQueueSize());
+            }
+        } catch (Exception ignored) {
+            // fallback
+        }
+        return 0;
+    }
+
+    private static String currentServerAddress(Minecraft client) {
+        ServerData data = client.getCurrentServer();
+        return data != null ? data.ip : null;
+    }
+
+    private static byte[] encodePng(NativeImage img) throws IOException {
+        Path tmp = Files.createTempFile("spyglass-shot-", ".png");
+        try {
+            img.writeToFile(tmp);
+            return Files.readAllBytes(tmp);
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
+    }
+
+    private static final class PendingCapture {
+        final CompletableFuture<JsonElement> future;
+        final boolean restoreHud;
+        final boolean restoreHand;
+        int remainingTicks;
+
+        PendingCapture(CompletableFuture<JsonElement> future, boolean restoreHud, boolean restoreHand, int remainingTicks) {
+            this.future = future;
+            this.restoreHud = restoreHud;
+            this.restoreHand = restoreHand;
+            this.remainingTicks = remainingTicks;
+        }
+    }
+
+    private static final class PendingWait {
+        final CompletableFuture<JsonElement> future;
+        final long startMs;
+        final long timeoutMs;
+        final boolean waitForChunks;
+        final boolean waitForResourcePack;
+        final int settleFrames;
+        int settledTicks = 0;
+
+        PendingWait(
+                CompletableFuture<JsonElement> future,
+                long startMs,
+                long timeoutMs,
+                boolean waitForChunks,
+                boolean waitForResourcePack,
+                int settleFrames
+        ) {
+            this.future = future;
+            this.startMs = startMs;
+            this.timeoutMs = timeoutMs;
+            this.waitForChunks = waitForChunks;
+            this.waitForResourcePack = waitForResourcePack;
+            this.settleFrames = settleFrames;
+        }
+    }
+}

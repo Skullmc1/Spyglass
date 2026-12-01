@@ -1,0 +1,156 @@
+# AGENTS.md — Using & Developing Spyglass
+
+This guide is for AI coding agents (Antigravity, Claude Code, Cursor, Codex, OpenCode, etc.) that either:
+1. **Use Spyglass** to visually verify and take showcase screenshots while building Minecraft **26.3** Paper plugins, or
+2. **Contribute to Spyglass** itself.
+
+---
+
+## Part 1: Using Spyglass to Verify & Showcase a Paper 26.3 Plugin
+
+### 1. Registering the Spyglass MCP Server
+
+Ensure Spyglass is built once (`pnpm install && pnpm build` and `./mods/lens/gradlew -p mods/lens build`), then register the stdio MCP server:
+
+```json
+{
+  "mcpServers": {
+    "spyglass": {
+      "command": "node",
+      "args": ["<PATH_TO_SPYGLASS>/packages/cli/dist/index.js", "mcp"]
+    }
+  }
+}
+```
+
+Alternatively, invoke the CLI directly from any plugin repository:
+
+```bash
+node <PATH_TO_SPYGLASS>/packages/cli/dist/index.js run spyglass.yaml
+```
+
+### 2. Recommended AI Visual Verification Loop
+
+Follow this tight loop whenever you edit a plugin's GUI, lore, tooltips, chat/MiniMessage formatting, scoreboard, ActionBar, Title, custom items, or holograms:
+
+1. **Build the plugin JAR** (e.g. `./gradlew build` or `mvn package`).
+2. **Start or hot-redeploy the session** via `spyglass_session`:
+   - First run: `spyglass_session({ action: "start", pluginJar: "build/libs/MyPlugin.jar", resetWorld: true })`
+   - Subsequent edits: `spyglass_session({ action: "deploy", pluginJar: "build/libs/MyPlugin.jar" })` — keeps the Minecraft 26.3 client **warm** and only restarts the lightweight local Paper server (~10–15s total).
+3. **Discover unknown GUIs with `overlay: "slot_indices"`:**
+   - Never guess slot indices! Open the GUI and capture with `region: "gui", padding: 0, overlay: "slot_indices"`.
+   - Inspect the returned `.overlay.png` image + `state.screen.slots` JSON to learn every exact slot number, item ID, display name, and lore line.
+4. **Inspect tooltips in one token-efficient batch (`hoverSlots`):**
+   - Pass `hoverSlots: [10, 12, 14]` to `capture` to stitch a single labeled **GUI + Multi-Slot Tooltip Contact Sheet** (keeps full viewport frames so wide/left-flipped tooltips are never clipped).
+5. **Test interactive flows & check telemetry:**
+   - Use `click_slot` (`left`, `right`, `shift_left`, `shift_right`, `middle`, `drop`) for menus/previews/claims.
+   - Use `use_item` (`slot: 0..8, hand: "main" | "off"`) for right-click custom items (Codex books, wands, gadgets).
+   - Always check `lintFindings` and `serverErrors` returned by `spyglass_run` / `spyglass_inspect`!
+6. **Generate showcase assets when done:**
+   - Use `showcaseCard` (`backdrop: "blurred_world"`) for crisp Modrinth/Hangar/README GUI cards.
+   - Use `build_studio` + `frame_display` or `frame_box` + `hideHud: true, hideHand: true` for clean 3D hero shots.
+   - Use `record_orbit` (`format: "webp" | "gif" | "mp4"`) for looping showcase turntables.
+7. **Always stop the session** (`spyglass_session({ action: "stop" })`) when finished so background Java processes exit cleanly.
+
+---
+
+### 3. Complete MCP Tool & Action Reference
+
+#### `spyglass_session`
+Manage the local Paper 26.3 + warm Fabric 26.3 Lens client lifecycle.
+- `action`: `"start" | "deploy" | "reload" | "status" | "stop"`
+- `pluginJar`: path to primary plugin `.jar`
+- `extraPlugins`: optional array of dependency plugin `.jar` paths
+- `mcVersion`: default `"26.3"`
+- `profile`: `"verify"` (default, fast vanilla) or `"showcase"`
+- `shaders`: boolean (in `"showcase"` profile, auto-provisions Sodium + Iris 26.3)
+- `resetWorld`: boolean (recommended `true` for deterministic visual regression tests)
+- `opPlayer`: boolean (default `true`; set `false` to test non-OP permissions)
+
+#### `spyglass_run`
+Execute a batched sequence of actions in **one** MCP round-trip. Always batch setup + wait + capture together instead of making 10 separate calls.
+
+Supported `actions` entries:
+
+| `type` | Parameters | Purpose |
+| :--- | :--- | :--- |
+| `command` | `command: string` | Run an in-game player command (e.g. `"/shop"`, `"/codex"`) |
+| `console` | `command: string` | Run a Paper server console command (`"time set noon"`, `"give ..."`, `"tp ..."`) |
+| `wait` | `ms: number` | Wait `10..30000` ms for server ticks/animations |
+| `wait_ready` | `settleFrames?, timeoutMs?` | Wait for chunks, resource pack reloads, and settle frames |
+| `wait_for` | `event: "gui_open"\|"gui_close"\|"chat"\|"title"\|"actionbar"`, `contains?, timeoutMs?` | Wait deterministically for a specific client event |
+| `click_slot` | `slot: number`, `button?: "left"\|"right"\|"shift_left"\|"shift_right"\|"middle"\|"drop"` | Click a container slot |
+| `hover_slot` | `slot: number` | Move virtual cursor over a slot to render its hover tooltip |
+| `clear_hover` | — | Release virtual cursor override |
+| `close_screen` | — | Close active container/screen |
+| `use_item` | `hand?: "main"\|"off"`, `slot?: 0..8` | Select hotbar slot and right-click held item |
+| `clear_chat` | — | Clear client chat history (call after setup commands for clean screenshots!) |
+| `camera` | `x, y, z, yaw, pitch, fov?, hideHand?` | Set detached freecam to an exact pose |
+| `frame_box` | `min: {x,y,z}`, `max: {x,y,z}`, `angle?, fov?, padding?` | Auto-frame a 3D bounding box (`front_iso`, `back_iso`, `three_quarter`, `eye_level`, `top`) |
+| `frame_display` | `contains?, angle?, fov?, padding?, boxRadius?` | Auto-frame the nearest matching `Display` / `ArmorStand` hologram |
+| `reset_camera` | — | Return camera to normal first-person player view |
+| `build_studio` | `preset?: "pedestal"\|"plaza"\|"dark_void"`, `center?: {x,y,z}` | Build an instant scenic showcase stage via server blocks |
+| `record_orbit` | `name, center?, targetDisplay?, radius?, heightOffset?, startAngleDeg?, sweepDeg?, frames?, fps?, fov?, hideHud?, format: "webp"\|"gif"\|"mp4", maxWidth?` | Capture an orbital freecam animation via `ffmpeg` |
+| `capture` | `name, region?, padding?, hideHud?, hideHand?, hoverSlots?, overlay?: "none"\|"slot_indices", checkMissingTextures?, showcaseCard?` | Capture a PNG (`full`, `gui`, `chat`, `scoreboard`, `hotbar`, `title`, `actionbar`), optional `slot_indices` overlay, optional `hoverSlots` contact sheet, and/or optional `showcaseCard` |
+
+#### `spyglass_inspect`
+Returns live `ClientState` (`player`, `screen` with slots/lore/model data, `scoreboard`, `bossbars`, `title`, `actionbar`, `recentChat`, `nearbyDisplays`), `serverErrors`, and `lintFindings` without capturing pixels.
+
+#### `spyglass_diff`
+Compares `baselinePath` vs `actualPath`, returning `passed`, `diffPercent`, `similarity`, and a 3-panel `Baseline | Actual | Diff Heatmap` image.
+
+#### `spyglass_run_shotfile`
+Executes a declarative `spyglass.yaml` file (reusing the active warm session if running).
+
+#### `spyglass_showcase`
+One-call helper for `kind: "gui_card" | "hero_shot" | "orbit_clip"`.
+
+---
+
+### 4. Agent Best Practices & Pitfalls
+
+- **Call `clear_chat` after `build_studio` or `console` setup commands** so `[Server: Changed the block at ...]` doesn't clutter chat or HUD captures.
+- **Use `padding: 0` on `region: "gui"` captures** when doing golden baseline diffing so background sky/world changes never cause false diffs.
+- **Use `resetWorld: true`** in shotfiles that spawn entities, holograms, or blocks so previous runs don't bleed into later baselines.
+- **Never guess camera yaw/pitch**—use `frame_display` (for holograms/NPCs) or `frame_box` (for pedestals/builds/players) with `fov: 48` and `hideHud: true`.
+- **Right-click items need `use_item`**: if a command gives a menu item (like `/codex`), follow it with `{ type: "use_item", hand: "main", slot: 0 }`.
+- **Automatic Lint Codes**: `LEAKED_MINIMESSAGE`, `UNPARSED_PLACEHOLDER`, `RAW_LEGACY_COLOR`, `UNTRANSLATED_KEY`, `MISSING_TEXTURE`, `SERVER_ERROR`.
+
+---
+
+## Part 2: Developing Spyglass Itself
+
+### Build & Test Commands
+
+```bash
+# TypeScript monorepo (packages/*)
+pnpm install
+pnpm build
+pnpm test
+
+# Fabric 26.3 Lens Mod (Java 25, Gradle 9.9.3 + Fabric Loom 1.19.6, unobfuscated MC 26.3)
+./mods/lens/gradlew -p mods/lens build --no-daemon
+
+# Fixture Paper 26.3 demo plugin
+./fixtures/demo-plugin/gradlew -p fixtures/demo-plugin build --no-daemon
+
+# End-to-end live verification suites
+pnpm spyglass smoke
+pnpm spyglass smoke-m1
+pnpm spyglass run fixtures/demo-plugin/spyglass.yaml
+pnpm spyglass run fixtures/demo-plugin/showcase.yaml
+```
+
+### Adding a New In-Game RPC Method
+
+1. Add request/result Zod schemas and register the method in `packages/protocol/src/rpc.ts`.
+2. Implement the handler on the Minecraft render thread in `mods/lens/src/main/java/dev/spyglass/lens/LensRpcRouter.java` (and any Mixins in `mods/lens/src/main/java/dev/spyglass/lens/mixin/` + `spyglass-lens.mixins.json`).
+3. Expose the action in `RunActionSchema` and `runActions()` inside `packages/mcp/src/session.ts`.
+4. Rebuild both `pnpm build` and `./mods/lens/gradlew -p mods/lens build --no-daemon`, then add unit tests + live shotfile verification.
+
+### Key Architectural Notes (Minecraft 26.3)
+
+- **Minecraft 26.3 is natively unobfuscated** and requires **Java 25+**. `mods/lens` uses `net.fabricmc.fabric-loom` (`1.19.6`) with `implementation` directly—no Yarn/Intermediary remapping needed.
+- Minecraft 26.3 refactored GUI/rendering surfaces: `client.gui.screen()`, `client.gui.setScreen(...)`, `client.gui.overlay()`, `client.gui.hud`, `client.gameRenderer.mainRenderTarget()`, and `Camera.alignWithEntity` / `Camera.calculateFov`.
+- Always bind the Lens WebSocket server strictly to `127.0.0.1` (localhost only).
+- On Windows, keep `prepareInstance()` idempotent (avoid unlinking unchanged mod JARs) and destroy stdio handles cleanly on `stop()` to prevent `EBUSY` file locks across consecutive runs.

@@ -1,0 +1,78 @@
+mcVersion: "26.3"
+plugin: "build/libs/spyglass-demo-plugin-0.1.0.jar"
+outputDir: "../../.spyglass/m2-output"
+baselinesDir: "../../.spyglass/m2-baselines"
+resetWorld: true
+
+scenes:
+  - name: arcane_shop
+    op: true
+    actions:
+      - type: console
+        command: "time set noon"
+      - type: console
+        command: "weather clear"
+      - type: console
+        command: "tp SpyglassCam 0.5 -60 0.5 0 0"
+      - type: command
+        command: "/spyglassdemo shop"
+      - type: wait
+        ms: 500
+      - type: capture
+        name: shop_gui
+        region: gui
+        padding: 0
+        overlay: slot_indices
+      - type: capture
+        name: shop_tooltips
+        region: gui
+        hoverSlots: [11, 13, 15]
+    assert:
+      noServerErrors: true
+      noLeakedMiniMessage: true
+      noUnparsedPlaceholders: true
+      noMissingTextures: true
+      baseline:
+        maxDiffPercent: 1.0
+
+  - name: purchase_and_world
+    op: true
+    actions:
+      - type: click_slot
+        slot: 11
+        button: left
+      - type: wait
+        ms: 500
+      - type: capture
+        name: purchase_title
+        region: full
+      - type: console
+        command: "title SpyglassCam clear"
+      - type: wait
+        ms: 200
+      - type: command
+        command: "/spyglassdemo scoreboard"
+      - type: command
+        command: "/spyglassdemo hologram"
+      - type: wait
+        ms: 600
+      - type: capture
+        name: hologram_and_scoreboard
+        region: full
+    assert:
+      noServerErrors: true
+      noLeakedMiniMessage: true
+      noUnparsedPlaceholders: true
+      noMissingTextures: true
+
+  - name: buggy_lint_check
+    op: true
+    actions:
+      - type: command
+        command: "/spyglassdemo buggy"
+      - type: wait
+        ms: 400
+    assert:
+      expectLintCodes:
+        - LEAKED_MINIMESSAGE
+        - UNPARSED_PLACEHOLDER

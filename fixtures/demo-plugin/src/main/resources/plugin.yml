@@ -1,0 +1,9 @@
+name: SpyglassDemo
+version: 0.1.0
+main: dev.spyglass.demo.SpyglassDemoPlugin
+api-version: '26.3'
+description: Fixture Paper 26.3 plugin for Spyglass visual verification tests
+commands:
+  spyglassdemo:
+    description: Trigger Spyglass demo UI, scoreboard, hologram, or buggy outputs
+    usage: /spyglassdemo <shop|scoreboard|hologram|buggy>

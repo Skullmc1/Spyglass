@@ -1,0 +1,76 @@
+mcVersion: "26.3"
+profile: "showcase"
+shaders: false
+plugin: "build/libs/spyglass-demo-plugin-0.1.0.jar"
+outputDir: "../../.spyglass/m3-showcase"
+baselinesDir: "../../.spyglass/m3-baselines"
+resetWorld: true
+
+scenes:
+  - name: gui_marketing_card
+    op: true
+    actions:
+      - type: console
+        command: "time set 12500"
+      - type: console
+        command: "weather clear"
+      - type: console
+        command: "tp SpyglassCam 0.5 -60 0.5 0 0"
+      - type: build_studio
+        preset: pedestal
+        center: { x: 0, y: -60, z: 4 }
+      - type: command
+        command: "/spyglassdemo shop"
+      - type: wait
+        ms: 500
+      - type: capture
+        name: arcane_market
+        region: gui
+        padding: 0
+        showcaseCard:
+          backdrop: blurred_world
+          title: "Arcane Market"
+          subtitle: "Interactive Paper 26.3 Shop GUI — Captured with Spyglass"
+      - type: close_screen
+    assert:
+      noServerErrors: true
+      noLeakedMiniMessage: true
+
+  - name: crate_hero_and_turntable
+    op: true
+    actions:
+      - type: console
+        command: "tp SpyglassCam 0.5 -60 1.0 0 0"
+      - type: wait
+        ms: 250
+      - type: command
+        command: "/spyglassdemo hologram"
+      - type: wait
+        ms: 500
+      - type: frame_display
+        contains: "MYTHIC CRATE"
+        angle: three_quarter
+        fov: 48
+        padding: 0.45
+      - type: capture
+        name: mythic_crate_hero
+        region: full
+        hideHud: true
+        hideHand: true
+      - type: record_orbit
+        name: mythic_crate_orbit
+        targetDisplay: "MYTHIC CRATE"
+        radius: 4.5
+        heightOffset: 0.5
+        startAngleDeg: -40
+        sweepDeg: 80
+        frames: 16
+        fps: 10
+        fov: 48
+        hideHud: true
+        format: webp
+        maxWidth: 960
+      - type: reset_camera
+    assert:
+      noServerErrors: true
+      noMissingTextures: true

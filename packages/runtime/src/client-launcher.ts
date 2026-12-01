@@ -1,0 +1,298 @@
+import { ChildProcess, spawn } from "node:child_process";
+import crypto from "node:crypto";
+import fsp from "node:fs/promises";
+import net from "node:net";
+import path from "node:path";
+import { ProvisionedFabric } from "./fabric.js";
+import { JavaInfo } from "./java.js";
+import { LensRpcClient } from "./lens-rpc.js";
+import { ProvisionedMinecraft } from "./mojang.js";
+import { SpyglassPaths } from "./paths.js";
+
+export interface ClientLaunchOptions {
+  paths: SpyglassPaths;
+  java: JavaInfo;
+  minecraft: ProvisionedMinecraft;
+  fabric: ProvisionedFabric;
+  lensModJar: string;
+  extraModJars?: string[];
+  instanceName?: string;
+  username?: string;
+  rpcPort?: number;
+  width?: number;
+  height?: number;
+  background?: boolean;
+  quickPlayServer?: string;
+  memoryMb?: number;
+  onLog?: (line: string, stream: "stdout" | "stderr") => void;
+}
+
+export function offlinePlayerUuid(username: string): string {
+  const hash = crypto.createHash("md5").update(`OfflinePlayer:${username}`, "utf8").digest();
+  hash[6] = (hash[6]! & 0x0f) | 0x30;
+  hash[8] = (hash[8]! & 0x3f) | 0x80;
+  const hex = hash.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+export async function findFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      if (!addr || typeof addr === "string") {
+        server.close();
+        reject(new Error("Failed to allocate port"));
+        return;
+      }
+      const { port } = addr;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+function libraryArtifactKey(jarPath: string, librariesDir: string): string | null {
+  const rel = path.relative(librariesDir, jarPath).replaceAll("\\", "/");
+  if (rel.startsWith("..")) return null;
+  const parts = rel.split("/");
+  if (parts.length < 4) return null;
+  // group.../artifact/version/file.jar — distinguish natives by filename suffix
+  const file = parts[parts.length - 1]!;
+  const version = parts[parts.length - 2]!;
+  const artifact = parts[parts.length - 3]!;
+  const group = parts.slice(0, -3).join(".");
+  const classifierMatch = file.replace(/\.jar$/, "").slice(`${artifact}-${version}`.length);
+  return `${group}:${artifact}${classifierMatch}`;
+}
+
+export function mergeClasspath(
+  librariesDir: string,
+  fabricLibs: string[],
+  vanillaLibs: string[],
+  clientJar: string,
+): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  for (const jar of [...fabricLibs, ...vanillaLibs]) {
+    const key = libraryArtifactKey(jar, librariesDir) ?? jar;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(jar);
+  }
+  result.push(clientJar);
+  return result;
+}
+
+const DEFAULT_OPTIONS_TXT = [
+  "pauseOnLostFocus:false",
+  "tutorialStep:none",
+  "soundCategory_master:0.0",
+  "narrator:0",
+  "renderDistance:8",
+  "simulationDistance:6",
+  "maxFps:120",
+  "enableVsync:false",
+  'renderClouds:"false"',
+  "onboardAccessibility:false",
+  "skipMultiplayerWarning:true",
+  "joinedFirstServer:true",
+].join("\n") + "\n";
+
+export class ManagedMinecraftClient {
+  public readonly rpcPort: number;
+  public readonly rpc: LensRpcClient;
+  public readonly gameDir: string;
+  private proc: ChildProcess | null = null;
+  private readonly logs: string[] = [];
+
+  private constructor(
+    private readonly opts: ClientLaunchOptions,
+    rpcPort: number,
+    gameDir: string,
+  ) {
+    this.rpcPort = rpcPort;
+    this.gameDir = gameDir;
+    this.rpc = new LensRpcClient(`ws://127.0.0.1:${rpcPort}`);
+  }
+
+  static async create(opts: ClientLaunchOptions): Promise<ManagedMinecraftClient> {
+    const rpcPort = opts.rpcPort ?? (await findFreePort());
+    const instanceName = opts.instanceName ?? `verify-${opts.minecraft.version}`;
+    const gameDir = path.join(opts.paths.instancesDir, instanceName);
+    return new ManagedMinecraftClient(opts, rpcPort, gameDir);
+  }
+
+  get recentLogs(): string[] {
+    return [...this.logs];
+  }
+
+  get running(): boolean {
+    return this.proc !== null && this.proc.exitCode === null;
+  }
+
+  async prepareInstance(): Promise<void> {
+    const modsDir = path.join(this.gameDir, "mods");
+    await fsp.mkdir(modsDir, { recursive: true });
+
+    const modSources = [
+      this.opts.fabric.fabricApiJar,
+      this.opts.lensModJar,
+      ...(this.opts.extraModJars ?? []),
+    ];
+    const desiredNames = new Set(modSources.map((s) => path.basename(s)));
+
+    // Remove only stale jars not in the current mod set
+    for (const entry of await fsp.readdir(modsDir)) {
+      if (entry.endsWith(".jar") && !desiredNames.has(entry)) {
+        await fsp.rm(path.join(modsDir, entry), { force: true, maxRetries: 5, retryDelay: 150 });
+      }
+    }
+
+    for (const src of modSources) {
+      const dest = path.join(modsDir, path.basename(src));
+      let needsCopy = true;
+      try {
+        const [srcStat, destStat] = await Promise.all([fsp.stat(src), fsp.stat(dest)]);
+        if (srcStat.size === destStat.size && destStat.mtimeMs >= srcStat.mtimeMs) {
+          needsCopy = false;
+        }
+      } catch {
+        needsCopy = true;
+      }
+      if (needsCopy) {
+        await fsp.copyFile(src, dest);
+      }
+    }
+
+    const optionsPath = path.join(this.gameDir, "options.txt");
+    try {
+      await fsp.access(optionsPath);
+    } catch {
+      await fsp.writeFile(optionsPath, DEFAULT_OPTIONS_TXT, "utf8");
+    }
+  }
+
+  async start(readyTimeoutMs = 60_000): Promise<void> {
+    if (this.running) return;
+    await this.prepareInstance();
+
+    const { paths, java, minecraft, fabric } = this.opts;
+    const username = this.opts.username ?? "SpyglassCam";
+    const uuid = offlinePlayerUuid(username);
+    const width = this.opts.width ?? 1280;
+    const height = this.opts.height ?? 720;
+    const mem = this.opts.memoryMb ?? 2048;
+
+    const classpath = mergeClasspath(
+      paths.librariesDir,
+      fabric.libraryJars,
+      minecraft.libraryJars,
+      minecraft.clientJar,
+    );
+
+    const nativesDir = minecraft.nativesDir;
+    const jvmArgs: string[] = [
+      `-Xms512M`,
+      `-Xmx${mem}M`,
+      `-Xss1M`,
+      `-XX:+UnlockDiagnosticVMOptions`,
+      `-XX:-UseBASE64Intrinsics`,
+      `-XX:StackShadowPages=32`,
+      `--enable-native-access=ALL-UNNAMED`,
+      `--add-exports`,
+      `java.base/jdk.internal.misc=ALL-UNNAMED`,
+      `-Djava.library.path=${path.join(nativesDir, "java")}`,
+      `-Djna.tmpdir=${path.join(nativesDir, "jna")}`,
+      `-Dorg.lwjgl.system.SharedLibraryExtractPath=${path.join(nativesDir, "lwjgl")}`,
+      `-Dio.netty.native.workdir=${path.join(nativesDir, "netty")}`,
+      `-Dminecraft.launcher.brand=Spyglass`,
+      `-Dminecraft.launcher.version=0.1.0`,
+      `-DFabricMcEmu= net.minecraft.client.main.Main `,
+      `-Dspyglass.rpc.port=${this.rpcPort}`,
+      `-Dspyglass.background=${this.opts.background !== false ? "true" : "false"}`,
+    ];
+
+    if (process.platform === "darwin") {
+      jvmArgs.unshift("-XstartOnFirstThread");
+    }
+
+    const gameArgs: string[] = [
+      "--username", username,
+      "--version", fabric.profile.id,
+      "--gameDir", this.gameDir,
+      "--assetsDir", minecraft.assetsDir,
+      "--assetIndex", minecraft.assetIndexId,
+      "--uuid", uuid,
+      "--accessToken", "0",
+      "--userType", "legacy",
+      "--versionType", "Spyglass",
+      "--width", String(width),
+      "--height", String(height),
+    ];
+
+    if (this.opts.quickPlayServer) {
+      gameArgs.push("--quickPlayMultiplayer", this.opts.quickPlayServer);
+    }
+
+    const fullArgs = [
+      ...jvmArgs,
+      "-cp",
+      classpath.join(path.delimiter),
+      fabric.profile.mainClass,
+      ...gameArgs,
+    ];
+
+    const proc = spawn(java.executable, fullArgs, {
+      cwd: this.gameDir,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: false,
+    });
+    this.proc = proc;
+
+    const pushLog = (chunk: Buffer, stream: "stdout" | "stderr") => {
+      for (const line of chunk.toString("utf8").split(/\r?\n/)) {
+        if (!line) continue;
+        this.logs.push(line);
+        if (this.logs.length > 500) this.logs.shift();
+        this.opts.onLog?.(line, stream);
+      }
+    };
+    proc.stdout?.on("data", (d: Buffer) => pushLog(d, "stdout"));
+    proc.stderr?.on("data", (d: Buffer) => pushLog(d, "stderr"));
+
+    const exitPromise = new Promise<never>((_, reject) => {
+      proc.once("exit", (code, signal) => {
+        this.proc = null;
+        reject(
+          new Error(
+            `Minecraft client exited early (code=${code}, signal=${signal}). Last logs:\n${this.logs.slice(-20).join("\n")}`,
+          ),
+        );
+      });
+    });
+
+    await Promise.race([this.rpc.connect(readyTimeoutMs), exitPromise]);
+    await Promise.race([this.rpc.call("ping", {}, 10_000), exitPromise]);
+  }
+
+  async stop(): Promise<void> {
+    this.rpc.close();
+    if (!this.proc) return;
+    const proc = this.proc;
+    this.proc = null;
+    proc.stdout?.destroy();
+    proc.stderr?.destroy();
+    proc.kill("SIGKILL");
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 3_000);
+      timer.unref();
+      proc.once("exit", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+}

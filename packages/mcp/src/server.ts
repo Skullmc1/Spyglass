@@ -1,0 +1,361 @@
+import fsp from "node:fs/promises";
+import path from "node:path";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+import { diffImages } from "@spyglass/imaging";
+import { RunActionSchema, SpyglassSessionManager } from "./session.js";
+import { runShotfile } from "./shotfile.js";
+
+export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
+  const server = new McpServer({
+    name: "spyglass",
+    version: "0.1.0",
+  });
+
+  server.tool(
+    "spyglass_session",
+    "Start, deploy/reload, check status, or stop a local Minecraft 26.3 Paper + warm Fabric Lens visual verification session.",
+    {
+      action: z.enum(["start", "deploy", "reload", "status", "stop"]),
+      pluginJar: z.string().optional().describe("Path to the primary plugin JAR to mount on Paper 26.3"),
+      extraPlugins: z.array(z.string()).optional().describe("Optional dependency plugin JAR paths"),
+      mcVersion: z.string().optional().describe("Minecraft version (defaults to 26.3)"),
+      profile: z.enum(["verify", "showcase"]).optional().describe("Runtime profile ('verify' vanilla fast, or 'showcase')"),
+      shaders: z.boolean().optional().describe("Auto-provision Sodium+Iris 26.3 in showcase profile"),
+      resetWorld: z.boolean().optional().describe("Reset the flat test world before booting Paper"),
+      opPlayer: z.boolean().optional().describe("Whether to op the SpyglassCam test player (default true)"),
+    },
+    async (args) => {
+      try {
+        switch (args.action) {
+          case "status":
+            return {
+              content: [{ type: "text", text: JSON.stringify(manager.getStatus(), null, 2) }],
+            };
+          case "stop":
+            await manager.stop();
+            return {
+              content: [{ type: "text", text: JSON.stringify({ stopped: true }, null, 2) }],
+            };
+          case "start": {
+            const jars = [
+              ...(args.pluginJar ? [args.pluginJar] : []),
+              ...(args.extraPlugins ?? []),
+            ];
+            const res = await manager.start({
+              pluginJars: jars,
+              mcVersion: args.mcVersion,
+              profile: args.profile,
+              shaders: args.shaders,
+              resetWorld: args.resetWorld,
+              opPlayer: args.opPlayer,
+            });
+            return {
+              content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+            };
+          }
+          case "deploy":
+          case "reload": {
+            const jars =
+              args.pluginJar || args.extraPlugins
+                ? [...(args.pluginJar ? [args.pluginJar] : []), ...(args.extraPlugins ?? [])]
+                : undefined;
+            const res = await manager.deploy({
+              pluginJars: jars,
+              resetWorld: args.resetWorld,
+              opPlayer: args.opPlayer,
+            });
+            return {
+              content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+            };
+          }
+        }
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }],
+        };
+      }
+    },
+  );
+
+  server.tool(
+    "spyglass_inspect",
+    "Inspect current in-game structured telemetry (open GUI slots & lore, scoreboard, bossbars, title, actionbar, recent chat, nearby display entities, lint findings, and server errors) without taking a screenshot.",
+    {},
+    async () => {
+      try {
+        const res = await manager.inspect();
+        return {
+          content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }],
+        };
+      }
+    },
+  );
+
+  server.tool(
+    "spyglass_run",
+    "Execute a batched sequence of commands, waits, GUI slot clicks/hovers, and region, slot-overlay, or tooltip contact-sheet captures in a single round-trip. Returns PNG images alongside automated lint findings, structured telemetry, and server errors.",
+    {
+      actions: z.array(RunActionSchema).min(1),
+      outputDir: z.string().optional().describe("Directory to save PNG artifacts (default .spyglass/output)"),
+    },
+    async (args) => {
+      try {
+        const result = await manager.runActions(args.actions, { outputDir: args.outputDir });
+        const content: Array<
+          | { type: "text"; text: string }
+          | { type: "image"; data: string; mimeType: "image/png" }
+        > = [];
+
+        for (const cap of result.captures) {
+          content.push({
+            type: "image",
+            data: cap.base64,
+            mimeType: "image/png",
+          });
+          if (cap.overlayBase64) {
+            content.push({
+              type: "image",
+              data: cap.overlayBase64,
+              mimeType: "image/png",
+            });
+          }
+          if (cap.cardBase64) {
+            content.push({
+              type: "image",
+              data: cap.cardBase64,
+              mimeType: "image/png",
+            });
+          }
+        }
+
+        const summary = {
+          stepsExecuted: result.stepsExecuted,
+          captures: result.captures.map(
+            ({ base64: _b, overlayBase64: _ob, cardBase64: _cb, ...meta }) => meta,
+          ),
+          clips: result.clips,
+          lintFindings: result.lintFindings,
+          serverErrors: result.serverErrors,
+          state: result.state,
+        };
+        content.push({
+          type: "text",
+          text: JSON.stringify(summary, null, 2),
+        });
+
+        return { content };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }],
+        };
+      }
+    },
+  );
+
+  server.tool(
+    "spyglass_diff",
+    "Compare a baseline PNG against an actual PNG, returning diff percentage, similarity score, and a 3-panel Baseline | Actual | Diff Heatmap image.",
+    {
+      baselinePath: z.string().min(1),
+      actualPath: z.string().min(1),
+      maxDiffPercent: z.number().min(0).max(100).optional(),
+      pixelThreshold: z.number().int().min(0).max(255).optional(),
+      heatmapOutPath: z.string().optional(),
+    },
+    async (args) => {
+      try {
+        const [baseBuf, actualBuf] = await Promise.all([
+          fsp.readFile(path.resolve(args.baselinePath)),
+          fsp.readFile(path.resolve(args.actualPath)),
+        ]);
+        const diff = await diffImages(baseBuf, actualBuf, {
+          maxDiffPercent: args.maxDiffPercent,
+          pixelThreshold: args.pixelThreshold,
+          generateHeatmap: true,
+        });
+
+        if (args.heatmapOutPath && diff.heatmapBuffer) {
+          const out = path.resolve(args.heatmapOutPath);
+          await fsp.mkdir(path.dirname(out), { recursive: true });
+          await fsp.writeFile(out, diff.heatmapBuffer);
+        }
+
+        const content: Array<
+          | { type: "text"; text: string }
+          | { type: "image"; data: string; mimeType: "image/png" }
+        > = [];
+        if (diff.heatmapBuffer) {
+          content.push({
+            type: "image",
+            data: diff.heatmapBuffer.toString("base64"),
+            mimeType: "image/png",
+          });
+        }
+        const { heatmapBuffer: _hb, ...stats } = diff;
+        content.push({ type: "text", text: JSON.stringify(stats, null, 2) });
+        return { content };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }],
+        };
+      }
+    },
+  );
+
+  server.tool(
+    "spyglass_run_shotfile",
+    "Execute a declarative spyglass.yaml shotfile (all scenes, lint assertions, and golden baseline visual diffs), reusing the active warm session when available.",
+    {
+      shotfilePath: z.string().min(1),
+      updateBaselines: z.boolean().optional(),
+      onlyScenes: z.array(z.string()).optional(),
+      redeploy: z.boolean().optional(),
+    },
+    async (args) => {
+      try {
+        const res = await runShotfile(args.shotfilePath, {
+          manager,
+          updateBaselines: args.updateBaselines,
+          keepSessionOpen: true,
+          onlyScenes: args.onlyScenes,
+          redeploy: args.redeploy,
+        });
+        return {
+          isError: !res.passed,
+          content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }],
+        };
+      }
+    },
+  );
+
+  server.tool(
+    "spyglass_showcase",
+    "Generate marketing-ready assets from the active session: a GUI marketing card (with blurred backdrop & title), a framed freecam hero shot on a studio pedestal, or a smooth orbital turntable WebP/GIF/MP4.",
+    {
+      kind: z.enum(["gui_card", "hero_shot", "orbit_clip"]),
+      name: z.string().min(1),
+      outputDir: z.string().optional(),
+      command: z.string().optional().describe("Optional command to open GUI or spawn showcase feature first"),
+      title: z.string().optional(),
+      subtitle: z.string().optional(),
+      backdrop: z.enum(["blurred_world", "dark_studio", "gradient_slate", "transparent"]).optional(),
+      studioPreset: z.enum(["pedestal", "plaza", "dark_void"]).optional(),
+      targetDisplay: z.string().optional(),
+      fov: z.number().min(15).max(120).optional(),
+      format: z.enum(["webp", "gif", "mp4"]).optional(),
+      frames: z.number().int().min(4).max(120).optional(),
+      fps: z.number().int().min(2).max(30).optional(),
+    },
+    async (args) => {
+      try {
+        const actions: z.input<typeof RunActionSchema>[] = [];
+        if (args.studioPreset) {
+          actions.push({ type: "build_studio", preset: args.studioPreset });
+        }
+        if (args.command) {
+          actions.push({ type: "command", command: args.command });
+          actions.push({ type: "wait", ms: 500 });
+        }
+
+        if (args.kind === "gui_card") {
+          actions.push({
+            type: "capture",
+            name: args.name,
+            region: "gui",
+            padding: 0,
+            showcaseCard: {
+              backdrop: args.backdrop ?? "blurred_world",
+              title: args.title,
+              subtitle: args.subtitle,
+            },
+          });
+        } else if (args.kind === "hero_shot") {
+          actions.push({
+            type: "frame_display",
+            contains: args.targetDisplay,
+            angle: "three_quarter",
+            fov: args.fov ?? 48,
+          });
+          actions.push({
+            type: "capture",
+            name: args.name,
+            region: "full",
+            hideHud: true,
+            hideHand: true,
+          });
+          actions.push({ type: "reset_camera" });
+        } else {
+          actions.push({
+            type: "record_orbit",
+            name: args.name,
+            targetDisplay: args.targetDisplay,
+            fov: args.fov ?? 48,
+            format: args.format ?? "webp",
+            frames: args.frames ?? 24,
+            fps: args.fps ?? 12,
+            hideHud: true,
+          });
+          actions.push({ type: "reset_camera" });
+        }
+
+        const res = await manager.runActions(actions as never, { outputDir: args.outputDir });
+        const content: Array<
+          | { type: "text"; text: string }
+          | { type: "image"; data: string; mimeType: "image/png" }
+        > = [];
+        for (const cap of res.captures) {
+          const imgB64 = cap.cardBase64 ?? cap.base64;
+          content.push({ type: "image", data: imgB64, mimeType: "image/png" });
+        }
+        content.push({
+          type: "text",
+          text: JSON.stringify(
+            {
+              captures: res.captures.map(({ base64: _b, overlayBase64: _o, cardBase64: _c, ...m }) => m),
+              clips: res.clips,
+              serverErrors: res.serverErrors,
+            },
+            null,
+            2,
+          ),
+        });
+        return { content };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }],
+        };
+      }
+    },
+  );
+
+  return { server, manager };
+}
+
+export async function runStdioMcpServer(): Promise<void> {
+  const { server, manager } = createSpyglassMcpServer();
+  const cleanup = async () => {
+    await manager.stop();
+    process.exit(0);
+  };
+  process.once("SIGINT", () => void cleanup());
+  process.once("SIGTERM", () => void cleanup());
+
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+}

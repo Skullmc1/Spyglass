@@ -1,0 +1,770 @@
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { z } from "zod";
+import {
+  composeContactSheet,
+  computeFramedPose,
+  computeOrbitPath,
+  cropRegion,
+  detectMissingTexture,
+  encodeAnimation,
+  lintClientState,
+  LintFinding,
+  normalizeCropOrigin,
+  renderShowcaseCard,
+  renderSlotOverlay,
+} from "@spyglass/imaging";
+import { CaptureRegionSchema, ClientState } from "@spyglass/protocol";
+import {
+  DEFAULT_MC_VERSION,
+  ManagedMinecraftClient,
+  provisionAll,
+  ProvisionAllResult,
+  provisionShowcaseMods,
+} from "@spyglass/runtime";
+import { ManagedPaperServer } from "@spyglass/server";
+
+const Vec3Schema = z.object({
+  x: z.number(),
+  y: z.number(),
+  z: z.number(),
+});
+
+const FramingAngleSchema = z.enum([
+  "front_iso",
+  "back_iso",
+  "three_quarter",
+  "eye_level",
+  "top",
+]);
+
+const ShowcaseCardConfigSchema = z.object({
+  backdrop: z.enum(["blurred_world", "dark_studio", "gradient_slate", "transparent"]).optional(),
+  title: z.string().optional(),
+  subtitle: z.string().optional(),
+  padding: z.number().int().min(8).max(200).optional(),
+});
+
+export const RunActionSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("command"), command: z.string().min(1) }),
+  z.object({ type: z.literal("console"), command: z.string().min(1) }),
+  z.object({ type: z.literal("wait"), ms: z.number().int().min(10).max(30_000) }),
+  z.object({
+    type: z.literal("wait_ready"),
+    settleFrames: z.number().int().min(1).max(60).optional(),
+    timeoutMs: z.number().int().positive().optional(),
+  }),
+  z.object({
+    type: z.literal("wait_for"),
+    event: z.enum(["gui_open", "gui_close", "chat", "title", "actionbar"]),
+    contains: z.string().optional(),
+    timeoutMs: z.number().int().positive().default(10_000),
+  }),
+  z.object({
+    type: z.literal("click_slot"),
+    slot: z.number().int().nonnegative(),
+    button: z
+      .enum(["left", "right", "shift_left", "shift_right", "middle", "drop"])
+      .default("left"),
+  }),
+  z.object({
+    type: z.literal("hover_slot"),
+    slot: z.number().int().nonnegative(),
+  }),
+  z.object({ type: z.literal("clear_hover") }),
+  z.object({ type: z.literal("close_screen") }),
+  z.object({
+    type: z.literal("use_item"),
+    hand: z.enum(["main", "off"]).default("main"),
+    slot: z.number().int().min(0).max(8).optional(),
+  }),
+  z.object({ type: z.literal("clear_chat") }),
+  z.object({
+    type: z.literal("camera"),
+    x: z.number(),
+    y: z.number(),
+    z: z.number(),
+    yaw: z.number(),
+    pitch: z.number(),
+    fov: z.number().min(15).max(120).optional(),
+    hideHand: z.boolean().default(true),
+  }),
+  z.object({
+    type: z.literal("frame_box"),
+    min: Vec3Schema,
+    max: Vec3Schema,
+    angle: FramingAngleSchema.default("three_quarter"),
+    fov: z.number().min(15).max(120).default(48),
+    padding: z.number().min(0).max(2).default(0.35),
+  }),
+  z.object({
+    type: z.literal("frame_display"),
+    contains: z.string().optional(),
+    angle: FramingAngleSchema.default("three_quarter"),
+    fov: z.number().min(15).max(120).default(48),
+    padding: z.number().min(0).max(2).default(0.45),
+    boxRadius: z.number().positive().default(1.2),
+  }),
+  z.object({ type: z.literal("reset_camera") }),
+  z.object({
+    type: z.literal("build_studio"),
+    preset: z.enum(["pedestal", "plaza", "dark_void"]).default("pedestal"),
+    center: Vec3Schema.default({ x: 0, y: -60, z: 3 }),
+  }),
+  z.object({
+    type: z.literal("record_orbit"),
+    name: z.string().min(1),
+    center: Vec3Schema.optional(),
+    targetDisplay: z.string().optional(),
+    radius: z.number().positive().default(4.2),
+    heightOffset: z.number().default(0.6),
+    startAngleDeg: z.number().default(-45),
+    sweepDeg: z.number().default(180),
+    frames: z.number().int().min(4).max(180).default(24),
+    fps: z.number().int().min(2).max(30).default(12),
+    fov: z.number().min(15).max(120).default(48),
+    hideHud: z.boolean().default(true),
+    format: z.enum(["webp", "gif", "mp4"]).default("webp"),
+    maxWidth: z.number().int().min(160).max(1920).default(960),
+  }),
+  z.object({
+    type: z.literal("capture"),
+    name: z.string().min(1),
+    region: CaptureRegionSchema.default("full"),
+    padding: z.number().int().min(0).max(400).optional(),
+    hideHud: z.boolean().default(false),
+    hideHand: z.boolean().default(false),
+    hoverSlots: z.array(z.number().int().nonnegative()).optional(),
+    overlay: z.enum(["none", "slot_indices"]).default("none"),
+    checkMissingTextures: z.boolean().default(true),
+    showcaseCard: ShowcaseCardConfigSchema.optional(),
+  }),
+]);
+export type RunAction = z.infer<typeof RunActionSchema>;
+export type RunActionInput = z.input<typeof RunActionSchema>;
+
+export interface CapturedArtifact {
+  name: string;
+  path: string;
+  overlayPath?: string;
+  cardPath?: string;
+  width: number;
+  height: number;
+  base64: string;
+  overlayBase64?: string;
+  cardBase64?: string;
+  region: string;
+  hoverSlots?: number[];
+  missingTextureDetected: boolean;
+}
+
+export interface RecordedClip {
+  name: string;
+  path: string;
+  format: "webp" | "gif" | "mp4";
+  frameCount: number;
+  fps: number;
+  sizeBytes: number;
+}
+
+export interface RunBatchResult {
+  captures: CapturedArtifact[];
+  clips: RecordedClip[];
+  state: ClientState;
+  serverErrors: string[];
+  lintFindings: LintFinding[];
+  stepsExecuted: number;
+}
+
+export interface StartSessionOptions {
+  pluginJars: string[];
+  mcVersion?: string;
+  lensModJar?: string;
+  resetWorld?: boolean;
+  opPlayer?: boolean;
+  username?: string;
+  instanceName?: string;
+  profile?: "verify" | "showcase";
+  shaders?: boolean;
+}
+
+export function resolveDefaultLensJar(): string {
+  if (process.env.SPYGLASS_LENS_JAR && fs.existsSync(process.env.SPYGLASS_LENS_JAR)) {
+    return path.resolve(process.env.SPYGLASS_LENS_JAR);
+  }
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(here, "../../../mods/lens/build/libs/spyglass-lens-0.1.0.jar"),
+    path.resolve(process.cwd(), "mods/lens/build/libs/spyglass-lens-0.1.0.jar"),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  throw new Error(
+    `Could not locate spyglass-lens JAR. Build it with "./mods/lens/gradlew -p mods/lens build" or set SPYGLASS_LENS_JAR.`,
+  );
+}
+
+function buildStudioCommands(preset: "pedestal" | "plaza" | "dark_void", center: { x: number; y: number; z: number }): string[] {
+  const cx = Math.floor(center.x);
+  const cy = Math.floor(center.y);
+  const cz = Math.floor(center.z);
+  const cmds: string[] = [
+    `fill ${cx - 8} ${cy} ${cz - 8} ${cx + 8} ${cy + 8} ${cz + 8} air`,
+  ];
+
+  if (preset === "dark_void") {
+    cmds.push(
+      `fill ${cx - 6} ${cy - 1} ${cz - 6} ${cx + 6} ${cy - 1} ${cz + 6} black_concrete`,
+      `fill ${cx - 1} ${cy} ${cz - 1} ${cx + 1} ${cy} ${cz + 1} polished_blackstone_slab`,
+      `setblock ${cx} ${cy} ${cz} gilded_blackstone`,
+    );
+  } else if (preset === "plaza") {
+    cmds.push(
+      `fill ${cx - 7} ${cy - 1} ${cz - 7} ${cx + 7} ${cy - 1} ${cz + 7} stone_bricks`,
+      `fill ${cx - 3} ${cy - 1} ${cz - 3} ${cx + 3} ${cy - 1} ${cz + 3} smooth_quartz`,
+      `setblock ${cx - 4} ${cy} ${cz - 4} oak_fence`,
+      `setblock ${cx - 4} ${cy + 1} ${cz - 4} lantern`,
+      `setblock ${cx + 4} ${cy} ${cz - 4} oak_fence`,
+      `setblock ${cx + 4} ${cy + 1} ${cz - 4} lantern`,
+      `setblock ${cx - 4} ${cy} ${cz + 4} oak_fence`,
+      `setblock ${cx - 4} ${cy + 1} ${cz + 4} lantern`,
+      `setblock ${cx + 4} ${cy} ${cz + 4} oak_fence`,
+      `setblock ${cx + 4} ${cy + 1} ${cz + 4} lantern`,
+    );
+  } else {
+    // pedestal (default): polished deepslate platform, quartz inlay, corner lanterns, central chest/pedestal
+    cmds.push(
+      `fill ${cx - 5} ${cy - 1} ${cz - 5} ${cx + 5} ${cy - 1} ${cz + 5} polished_deepslate`,
+      `fill ${cx - 2} ${cy - 1} ${cz - 2} ${cx + 2} ${cy - 1} ${cz + 2} smooth_quartz`,
+      `fill ${cx - 1} ${cy} ${cz - 1} ${cx + 1} ${cy} ${cz + 1} polished_deepslate_slab`,
+      `setblock ${cx} ${cy} ${cz} chiseled_quartz_block`,
+      `setblock ${cx - 3} ${cy} ${cz - 3} deepslate_brick_wall`,
+      `setblock ${cx - 3} ${cy + 1} ${cz - 3} soul_lantern`,
+      `setblock ${cx + 3} ${cy} ${cz - 3} deepslate_brick_wall`,
+      `setblock ${cx + 3} ${cy + 1} ${cz - 3} soul_lantern`,
+      `setblock ${cx - 3} ${cy} ${cz + 3} deepslate_brick_wall`,
+      `setblock ${cx - 3} ${cy + 1} ${cz + 3} soul_lantern`,
+      `setblock ${cx + 3} ${cy} ${cz + 3} deepslate_brick_wall`,
+      `setblock ${cx + 3} ${cy + 1} ${cz + 3} soul_lantern`,
+    );
+  }
+  return cmds;
+}
+
+export class SpyglassSessionManager {
+  private env: ProvisionAllResult | null = null;
+  private server: ManagedPaperServer | null = null;
+  private client: ManagedMinecraftClient | null = null;
+  private pluginJars: string[] = [];
+  private mcVersion = DEFAULT_MC_VERSION;
+  private username = "SpyglassCam";
+  private profile: "verify" | "showcase" = "verify";
+  private shadersEnabled = false;
+
+  get isActive(): boolean {
+    return Boolean(this.server?.isReady && this.client?.running && this.client.rpc.connected);
+  }
+
+  get playerUsername(): string {
+    return this.username;
+  }
+
+  getStatus() {
+    return {
+      active: this.isActive,
+      mcVersion: this.mcVersion,
+      profile: this.profile,
+      shadersEnabled: this.shadersEnabled,
+      serverRunning: this.server?.running ?? false,
+      serverAddress: this.server?.address ?? null,
+      clientRunning: this.client?.running ?? false,
+      rpcConnected: this.client?.rpc.connected ?? false,
+      pluginJars: this.pluginJars,
+      serverErrorCount: this.server?.capturedErrors.length ?? 0,
+    };
+  }
+
+  async start(opts: StartSessionOptions) {
+    const mcVersion = opts.mcVersion ?? DEFAULT_MC_VERSION;
+    const profile = opts.profile ?? "verify";
+    const shaders = Boolean(opts.shaders && profile === "showcase");
+    const lensJar = opts.lensModJar ? path.resolve(opts.lensModJar) : resolveDefaultLensJar();
+    const resolvedPlugins = opts.pluginJars.map((p) => path.resolve(p));
+    for (const p of resolvedPlugins) {
+      await fsp.access(p);
+    }
+
+    if (
+      this.client?.running &&
+      this.client.rpc.connected &&
+      this.mcVersion === mcVersion &&
+      this.profile === profile &&
+      this.shadersEnabled === shaders &&
+      this.server
+    ) {
+      return this.deploy({ pluginJars: resolvedPlugins, resetWorld: opts.resetWorld, opPlayer: opts.opPlayer });
+    }
+
+    await this.stop();
+    this.mcVersion = mcVersion;
+    this.pluginJars = resolvedPlugins;
+    this.username = opts.username ?? "SpyglassCam";
+    this.profile = profile;
+    this.shadersEnabled = shaders;
+
+    this.env = await provisionAll({ mcVersion });
+    const extraModJars: string[] = [];
+    const profileWarnings: string[] = [];
+    if (shaders) {
+      const sm = await provisionShowcaseMods(this.env.paths, mcVersion);
+      if (sm.sodiumJar) extraModJars.push(sm.sodiumJar);
+      if (sm.irisJar) extraModJars.push(sm.irisJar);
+      profileWarnings.push(...sm.warnings);
+    }
+
+    const instancePrefix = opts.instanceName ?? (profile === "showcase" ? "showcase" : "mcp");
+
+    this.server = await ManagedPaperServer.create({
+      java: this.env.java,
+      paperJar: this.env.paper.jarPath,
+      workDir: path.join(this.env.paths.instancesDir, `${instancePrefix}-paper`),
+      pluginJars: resolvedPlugins,
+      resetWorld: opts.resetWorld,
+    });
+
+    this.client = await ManagedMinecraftClient.create({
+      paths: this.env.paths,
+      java: this.env.java,
+      minecraft: this.env.minecraft,
+      fabric: this.env.fabric,
+      lensModJar: lensJar,
+      extraModJars,
+      username: this.username,
+      instanceName: `${instancePrefix}-client`,
+    });
+
+    const [serverStart] = await Promise.all([this.server.start(), this.client.start()]);
+    const conn = await this.client.rpc.call(
+      "connect",
+      { host: "127.0.0.1", port: this.server.port, timeoutMs: 30_000 },
+      35_000,
+    );
+
+    if (opts.opPlayer !== false) {
+      this.server.sendCommand(`op ${this.username}`);
+    }
+    await this.client.rpc.call("wait_ready", { settleFrames: 4, timeoutMs: 20_000 }, 25_000);
+
+    return {
+      status: "ready",
+      mcVersion,
+      profile,
+      shadersEnabled: shaders && extraModJars.length > 0,
+      profileWarnings,
+      serverAddress: this.server.address,
+      startupSeconds: serverStart.startupSeconds ?? null,
+      playerName: conn.playerName,
+      pluginJars: resolvedPlugins,
+      serverErrors: this.server.capturedErrors,
+    };
+  }
+
+  async deploy(opts: { pluginJars?: string[]; resetWorld?: boolean; opPlayer?: boolean }) {
+    if (!this.server || !this.client || !this.client.running) {
+      throw new Error("No active Spyglass session. Call spyglass_session(action='start') first.");
+    }
+    const nextPlugins = opts.pluginJars
+      ? opts.pluginJars.map((p) => path.resolve(p))
+      : this.pluginJars;
+    for (const p of nextPlugins) {
+      await fsp.access(p);
+    }
+    this.pluginJars = nextPlugins;
+
+    await this.client.rpc.call("disconnect", {});
+    const restartInfo = await this.server.restart(nextPlugins);
+    const conn = await this.client.rpc.call(
+      "connect",
+      { host: "127.0.0.1", port: this.server.port, timeoutMs: 30_000 },
+      35_000,
+    );
+    if (opts.opPlayer !== false) {
+      this.server.sendCommand(`op ${this.username}`);
+    }
+    await this.client.rpc.call("wait_ready", { settleFrames: 4, timeoutMs: 20_000 }, 25_000);
+
+    return {
+      status: "reloaded",
+      mcVersion: this.mcVersion,
+      profile: this.profile,
+      serverAddress: this.server.address,
+      startupSeconds: restartInfo.startupSeconds ?? null,
+      playerName: conn.playerName,
+      pluginJars: nextPlugins,
+      serverErrors: this.server.capturedErrors,
+    };
+  }
+
+  async inspect(): Promise<{ state: ClientState; serverErrors: string[]; lintFindings: LintFinding[] }> {
+    this.assertReady();
+    const state = await this.client!.rpc.call("get_state", {});
+    const serverErrors = this.server!.capturedErrors;
+    const lintFindings = lintClientState(state, serverErrors);
+    return { state, serverErrors, lintFindings };
+  }
+
+  async runActions(
+    rawActions: RunActionInput[],
+    options?: { outputDir?: string; chatStartIndex?: number },
+  ): Promise<RunBatchResult> {
+    this.assertReady();
+    const client = this.client!;
+    const server = this.server!;
+    const outDir = path.resolve(options?.outputDir ?? ".spyglass/output");
+    await fsp.mkdir(outDir, { recursive: true });
+
+    const preState = await client.rpc.call("get_state", {});
+    const chatStartIndex = options?.chatStartIndex ?? preState.recentChat.length;
+    const errorOffset = server.capturedErrors.length;
+    const captures: CapturedArtifact[] = [];
+    const clips: RecordedClip[] = [];
+    const extraFindings: LintFinding[] = [];
+    let stepsExecuted = 0;
+
+    for (const raw of rawActions) {
+      const action = RunActionSchema.parse(raw);
+      stepsExecuted++;
+
+      switch (action.type) {
+        case "command":
+          await client.rpc.call("send_command", { command: action.command });
+          break;
+        case "console":
+          server.sendCommand(action.command);
+          break;
+        case "wait":
+          await new Promise((r) => setTimeout(r, action.ms));
+          break;
+        case "wait_ready":
+          await client.rpc.call(
+            "wait_ready",
+            {
+              settleFrames: action.settleFrames ?? 3,
+              timeoutMs: action.timeoutMs ?? 20_000,
+            },
+            (action.timeoutMs ?? 20_000) + 5_000,
+          );
+          break;
+        case "wait_for":
+          await client.rpc.waitForEvent(action.event, action.timeoutMs, (ev) => {
+            if (!action.contains) return true;
+            return JSON.stringify(ev.payload).toLowerCase().includes(action.contains.toLowerCase());
+          });
+          break;
+        case "click_slot":
+          await client.rpc.call("click_slot", { slot: action.slot, button: action.button });
+          break;
+        case "hover_slot":
+          await client.rpc.call("hover_slot", { slot: action.slot });
+          break;
+        case "clear_hover":
+          await client.rpc.call("clear_hover", {});
+          break;
+        case "close_screen":
+          await client.rpc.call("close_screen", {});
+          break;
+        case "use_item":
+          await client.rpc.call("use_item", { hand: action.hand, slot: action.slot });
+          break;
+        case "clear_chat":
+          await client.rpc.call("clear_chat", {});
+          break;
+        case "camera":
+          await client.rpc.call("set_camera", {
+            x: action.x,
+            y: action.y,
+            z: action.z,
+            yaw: action.yaw,
+            pitch: action.pitch,
+            fov: action.fov,
+            hideHand: action.hideHand,
+          });
+          break;
+        case "frame_box": {
+          const pose = computeFramedPose({
+            min: action.min,
+            max: action.max,
+            angle: action.angle,
+            fov: action.fov,
+            padding: action.padding,
+          });
+          await client.rpc.call("set_camera", { ...pose, hideHand: true });
+          break;
+        }
+        case "frame_display": {
+          const st = await client.rpc.call("get_state", {});
+          const target = st.nearbyDisplays.find((d) =>
+            action.contains
+              ? (d.text ?? "").toLowerCase().includes(action.contains.toLowerCase())
+              : true,
+          );
+          if (!target) {
+            throw new Error(
+              `frame_display: no nearby display entity found${action.contains ? ` matching "${action.contains}"` : ""}`,
+            );
+          }
+          const r = action.boxRadius;
+          const pose = computeFramedPose({
+            min: { x: target.x - r, y: target.y - r * 0.6, z: target.z - r },
+            max: { x: target.x + r, y: target.y + r * 0.9, z: target.z + r },
+            angle: action.angle,
+            fov: action.fov,
+            padding: action.padding,
+          });
+          await client.rpc.call("set_camera", { ...pose, hideHand: true });
+          break;
+        }
+        case "reset_camera":
+          await client.rpc.call("reset_camera", {});
+          break;
+        case "build_studio": {
+          for (const cmd of buildStudioCommands(action.preset, action.center)) {
+            server.sendCommand(cmd);
+          }
+          await new Promise((r) => setTimeout(r, 350));
+          break;
+        }
+        case "record_orbit": {
+          const clip = await this.executeRecordOrbit(action, outDir);
+          clips.push(clip);
+          break;
+        }
+        case "capture": {
+          const artifact = await this.executeCapture(action, outDir);
+          captures.push(artifact);
+          if (artifact.missingTextureDetected) {
+            extraFindings.push({
+              code: "MISSING_TEXTURE",
+              severity: "error",
+              surface: `capture:${artifact.name}`,
+              message: `Detected missing-texture (magenta/black checkerboard) pixels in "${artifact.name}"`,
+              sample: artifact.path,
+            });
+          }
+          break;
+        }
+      }
+    }
+
+    const state = await client.rpc.call("get_state", {});
+    const serverErrors = server.capturedErrors.slice(errorOffset);
+    const lintFindings = [
+      ...lintClientState(state, serverErrors, { chatStartIndex }),
+      ...extraFindings,
+    ];
+    return { captures, clips, state, serverErrors, lintFindings, stepsExecuted };
+  }
+
+  private async executeRecordOrbit(
+    action: Extract<RunAction, { type: "record_orbit" }>,
+    outDir: string,
+  ): Promise<RecordedClip> {
+    const client = this.client!;
+    let center = action.center;
+    if (!center) {
+      const st = await client.rpc.call("get_state", {});
+      const disp = st.nearbyDisplays.find((d) =>
+        action.targetDisplay
+          ? (d.text ?? "").toLowerCase().includes(action.targetDisplay.toLowerCase())
+          : true,
+      );
+      if (disp) {
+        center = { x: disp.x, y: disp.y, z: disp.z };
+      } else if (st.player) {
+        center = { x: st.player.x, y: st.player.y + 1.2, z: st.player.z };
+      } else {
+        center = { x: 0, y: -59, z: 3 };
+      }
+    }
+
+    const poses = computeOrbitPath({
+      center,
+      radius: action.radius,
+      heightOffset: action.heightOffset,
+      startAngleDeg: action.startAngleDeg,
+      sweepDeg: action.sweepDeg,
+      frames: action.frames,
+      fov: action.fov,
+    });
+
+    const frames: Buffer[] = [];
+    for (const pose of poses) {
+      await client.rpc.call("set_camera", { ...pose, hideHand: true });
+      const shot = await client.rpc.call("capture", {
+        hideHud: action.hideHud,
+        hideHand: true,
+        settleTicks: 1,
+      });
+      frames.push(Buffer.from(shot.base64, "base64"));
+    }
+
+    const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const ext = `.${action.format}`;
+    const outPath = path.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
+    const encoded = await encodeAnimation(frames, {
+      format: action.format,
+      fps: action.fps,
+      outputPath: outPath,
+      maxWidth: action.maxWidth,
+    });
+
+    return {
+      name: action.name,
+      path: encoded.outputPath,
+      format: encoded.format,
+      frameCount: encoded.frameCount,
+      fps: encoded.fps,
+      sizeBytes: encoded.sizeBytes,
+    };
+  }
+
+  private async executeCapture(
+    action: Extract<RunAction, { type: "capture" }>,
+    outDir: string,
+  ): Promise<CapturedArtifact> {
+    const client = this.client!;
+    const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const baseName = safeName.endsWith(".png") ? safeName.slice(0, -4) : safeName;
+    const outPath = path.join(outDir, `${baseName}.png`);
+
+    if (action.hoverSlots && action.hoverSlots.length > 0) {
+      const tiles: Array<{ label: string; image: Buffer }> = [];
+
+      await client.rpc.call("clear_hover", {});
+      const baseShot = await client.rpc.call("capture", {
+        hideHud: action.hideHud,
+        hideHand: action.hideHand,
+        settleTicks: 2,
+      });
+      const baseBuf = Buffer.from(baseShot.base64, "base64");
+      const guiBox = baseShot.regions?.gui;
+      const baseImg = guiBox
+        ? (await cropRegion(baseBuf, guiBox, { padding: action.padding ?? 24 })).buffer
+        : baseBuf;
+      tiles.push({ label: "Base GUI", image: baseImg });
+
+      for (const slot of action.hoverSlots) {
+        const hover = await client.rpc.call("hover_slot", { slot });
+        const shot = await client.rpc.call("capture", {
+          hideHud: action.hideHud,
+          hideHand: action.hideHand,
+          settleTicks: 2,
+        });
+        const rawBuf = Buffer.from(shot.base64, "base64");
+        // Keep the full viewport width/height for hover tiles so wide or left-flipped tooltips never clip
+        const tileBuf: Buffer = rawBuf;
+        const label = hover.itemName ? `Slot ${slot} — ${hover.itemName}` : `Slot ${slot}`;
+        tiles.push({ label, image: tileBuf });
+      }
+      await client.rpc.call("clear_hover", {});
+
+      const sheet = await composeContactSheet(tiles, { columns: 2, maxTileWidth: 720 });
+      await fsp.writeFile(outPath, sheet.buffer);
+      const mt = action.checkMissingTextures ? await detectMissingTexture(baseImg) : { detected: false };
+      return {
+        name: action.name,
+        path: outPath,
+        width: sheet.width,
+        height: sheet.height,
+        base64: sheet.buffer.toString("base64"),
+        region: "contact_sheet",
+        hoverSlots: action.hoverSlots,
+        missingTextureDetected: mt.detected,
+      };
+    }
+
+    const shot = await client.rpc.call("capture", {
+      hideHud: action.hideHud,
+      hideHand: action.hideHand,
+      region: action.region,
+      settleTicks: 2,
+    });
+    const fullFrameBuf = Buffer.from(shot.base64, "base64");
+    let pngBuf: Buffer = fullFrameBuf;
+    let width = shot.width;
+    let height = shot.height;
+    let cropBox = undefined;
+
+    if (action.region !== "full" && shot.regions?.[action.region]) {
+      const cropped = await cropRegion(pngBuf, shot.regions[action.region]!, {
+        padding: action.padding ?? 16,
+      });
+      pngBuf = cropped.buffer;
+      width = cropped.width;
+      height = cropped.height;
+      cropBox = cropped.box;
+    }
+
+    await fsp.writeFile(outPath, pngBuf);
+    const mt = action.checkMissingTextures ? await detectMissingTexture(pngBuf) : { detected: false };
+
+    let overlayPath: string | undefined;
+    let overlayBase64: string | undefined;
+    if (action.overlay === "slot_indices") {
+      const state = await client.rpc.call("get_state", {});
+      if (state.screen && state.screen.isContainer) {
+        const overlayBuf = await renderSlotOverlay(pngBuf, state.screen, {
+          guiScale: shot.guiScale ?? state.guiScale ?? 1,
+          cropOrigin: normalizeCropOrigin(cropBox),
+        });
+        overlayPath = path.join(outDir, `${baseName}.overlay.png`);
+        await fsp.writeFile(overlayPath, overlayBuf);
+        overlayBase64 = overlayBuf.toString("base64");
+      }
+    }
+
+    let cardPath: string | undefined;
+    let cardBase64: string | undefined;
+    if (action.showcaseCard) {
+      const card = await renderShowcaseCard(pngBuf, {
+        backdrop: action.showcaseCard.backdrop,
+        worldBackdropPng: action.showcaseCard.backdrop === "blurred_world" ? fullFrameBuf : undefined,
+        title: action.showcaseCard.title,
+        subtitle: action.showcaseCard.subtitle,
+        padding: action.showcaseCard.padding,
+      });
+      cardPath = path.join(outDir, `${baseName}.card.png`);
+      await fsp.writeFile(cardPath, card.buffer);
+      cardBase64 = card.buffer.toString("base64");
+    }
+
+    return {
+      name: action.name,
+      path: outPath,
+      overlayPath,
+      cardPath,
+      width,
+      height,
+      base64: pngBuf.toString("base64"),
+      overlayBase64,
+      cardBase64,
+      region: action.region,
+      missingTextureDetected: mt.detected,
+    };
+  }
+
+  async stop(): Promise<void> {
+    await Promise.allSettled([this.client?.stop(), this.server?.stop()]);
+    this.client = null;
+    this.server = null;
+  }
+
+  private assertReady(): void {
+    if (!this.isActive) {
+      throw new Error("Spyglass session is not active. Call spyglass_session(action='start') first.");
+    }
+  }
+}

@@ -1,0 +1,18 @@
+node_modules/
+dist/
+.spyglass/
+*.log
+
+# Gradle / Java
+.gradle/
+build/
+run/
+*.jar
+!**/gradle/wrapper/gradle-wrapper.jar
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+*.iml
+.vscode/
