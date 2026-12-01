@@ -15,6 +15,7 @@ export interface ProvisionedShowcaseMods {
 async function fetchModrinthMod(
   slug: string,
   mcVersion: string,
+  loader: "fabric" | "neoforge",
   destDir: string,
 ): Promise<{ jarPath: string; version: string } | null> {
   const metaPath = path.join(destDir, `${slug}.meta.json`);
@@ -36,7 +37,7 @@ async function fetchModrinthMod(
       files: Array<{ url: string; filename: string; primary: boolean; hashes?: { sha1?: string } }>;
     }>
   >(
-    `${MODRINTH_API_BASE}/project/${slug}/version?game_versions=${encodeURIComponent(JSON.stringify([mcVersion]))}&loaders=${encodeURIComponent(JSON.stringify(["fabric"]))}`,
+    `${MODRINTH_API_BASE}/project/${slug}/version?game_versions=${encodeURIComponent(JSON.stringify([mcVersion]))}&loaders=${encodeURIComponent(JSON.stringify([loader]))}`,
   );
   const chosen = versions[0];
   if (!chosen || chosen.files.length === 0) {
@@ -55,13 +56,14 @@ async function fetchModrinthMod(
 
 /**
  * Optionally provisions Sodium + Iris for MC 26.3 into an isolated showcase mod cache.
- * Gracefully degrades with warnings if either mod isn't available for the target version.
+ * Gracefully degrades with warnings if either mod isn't available for the target version/loader.
  */
 export async function provisionShowcaseMods(
   paths: SpyglassPaths,
   mcVersion = DEFAULT_MC_VERSION,
+  loader: "fabric" | "neoforge" = "fabric",
 ): Promise<ProvisionedShowcaseMods> {
-  const destDir = path.join(paths.modsCacheDir, `${mcVersion}-showcase`);
+  const destDir = path.join(paths.modsCacheDir, `${mcVersion}-${loader}-showcase`);
   await fsp.mkdir(destDir, { recursive: true });
   const warnings: string[] = [];
 
@@ -69,17 +71,17 @@ export async function provisionShowcaseMods(
   let irisJar: string | null = null;
 
   try {
-    const s = await fetchModrinthMod("sodium", mcVersion, destDir);
+    const s = await fetchModrinthMod("sodium", mcVersion, loader, destDir);
     if (s) sodiumJar = s.jarPath;
-    else warnings.push(`Sodium not found on Modrinth for MC ${mcVersion}`);
+    else warnings.push(`Sodium not found on Modrinth for MC ${mcVersion} (${loader})`);
   } catch (err) {
     warnings.push(`Failed to fetch Sodium: ${err instanceof Error ? err.message : String(err)}`);
   }
 
   try {
-    const i = await fetchModrinthMod("iris", mcVersion, destDir);
+    const i = await fetchModrinthMod("iris", mcVersion, loader, destDir);
     if (i) irisJar = i.jarPath;
-    else warnings.push(`Iris not found on Modrinth for MC ${mcVersion}`);
+    else warnings.push(`Iris not found on Modrinth for MC ${mcVersion} (${loader})`);
   } catch (err) {
     warnings.push(`Failed to fetch Iris: ${err instanceof Error ? err.message : String(err)}`);
   }

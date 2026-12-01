@@ -14,6 +14,7 @@ export interface SpyglassPaths {
   nativesDir: string;
   modsCacheDir: string;
   paperDir: string;
+  neoforgeDir: string;
   instancesDir: string;
 }
 
@@ -32,6 +33,7 @@ export function getSpyglassPaths(customRoot?: string): SpyglassPaths {
     nativesDir: path.join(minecraftDir, "natives"),
     modsCacheDir: path.join(minecraftDir, "mods"),
     paperDir: path.join(root, "paper"),
+    neoforgeDir: path.join(root, "neoforge"),
     instancesDir: path.join(root, "instances"),
   };
 }

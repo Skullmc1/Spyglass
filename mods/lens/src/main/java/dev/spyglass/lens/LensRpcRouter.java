@@ -23,6 +23,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiConsumer;
+import java.util.function.Function;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
@@ -34,10 +35,14 @@ import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
+import net.minecraft.client.server.IntegratedServer;
+import net.minecraft.core.HolderLookup;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.Difficulty;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Display;
@@ -48,6 +53,12 @@ import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.CustomModelData;
 import net.minecraft.world.item.component.ItemLore;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.LevelSettings;
+import net.minecraft.world.level.WorldDataConfiguration;
+import net.minecraft.world.level.levelgen.WorldDimensions;
+import net.minecraft.world.level.levelgen.WorldOptions;
+import net.minecraft.world.level.levelgen.presets.WorldPresets;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.scores.DisplaySlot;
 import net.minecraft.world.scores.Objective;
@@ -61,6 +72,8 @@ public final class LensRpcRouter {
     private BiConsumer<String, JsonObject> eventSink = (ev, payload) -> {};
     private volatile CompletableFuture<JsonElement> pendingConnect;
     private volatile String pendingServerAddress;
+    private volatile CompletableFuture<JsonElement> pendingSingleplayer;
+    private volatile String pendingWorldName;
 
     public void setEventSink(BiConsumer<String, JsonObject> sink) {
         this.eventSink = sink;
@@ -71,6 +84,8 @@ public final class LensRpcRouter {
             case "ping" -> runOnClient(this::handlePing);
             case "connect" -> handleConnect(params);
             case "disconnect" -> runOnClient(this::handleDisconnect);
+            case "open_singleplayer" -> handleOpenSingleplayer(params);
+            case "server_command" -> handleServerCommand(params);
             case "get_state" -> runOnClient(this::handleGetState);
             case "send_command" -> runOnClient(client -> handleSendCommand(client, params));
             case "wait_ready" -> handleWaitReady(params);
@@ -132,6 +147,21 @@ public final class LensRpcRouter {
             ));
         }
 
+        CompletableFuture<JsonElement> spFuture = this.pendingSingleplayer;
+        if (spFuture != null
+                && !spFuture.isDone()
+                && client.level != null
+                && client.player != null
+                && client.hasSingleplayerServer()
+                && client.gui.screen() == null) {
+            this.pendingSingleplayer = null;
+            JsonObject res = new JsonObject();
+            res.addProperty("joined", true);
+            res.addProperty("worldName", this.pendingWorldName != null ? this.pendingWorldName : "spyglass_test");
+            res.addProperty("playerName", client.player.getGameProfile().name());
+            spFuture.complete(res);
+        }
+
         // Process frame-synced captures
         for (PendingCapture cap : pendingCaptures) {
             if (cap.remainingTicks > 0) {
@@ -191,9 +221,9 @@ public final class LensRpcRouter {
 
     private JsonElement handlePing(Minecraft client) {
         JsonObject res = new JsonObject();
-        res.addProperty("protocolVersion", SpyglassLensMod.PROTOCOL_VERSION);
+        res.addProperty("protocolVersion", LensBootstrap.PROTOCOL_VERSION);
         res.addProperty("mcVersion", SharedConstants.getCurrentVersion().name());
-        res.addProperty("modVersion", SpyglassLensMod.MOD_VERSION);
+        res.addProperty("modVersion", LensBootstrap.MOD_VERSION);
         res.addProperty("inWorld", client.level != null && client.player != null);
         String addr = currentServerAddress(client);
         if (addr != null) res.addProperty("serverAddress", addr); else res.add("serverAddress", JsonNull.INSTANCE);
@@ -237,6 +267,7 @@ public final class LensRpcRouter {
 
     private JsonElement handleDisconnect(Minecraft client) {
         LensVirtualMouse.clear();
+        LensCamera.reset();
         if (client.level != null) {
             client.disconnect(new TitleScreen(), false);
         } else {
@@ -245,6 +276,97 @@ public final class LensRpcRouter {
         JsonObject res = new JsonObject();
         res.addProperty("disconnected", true);
         return res;
+    }
+
+    private CompletableFuture<JsonElement> handleOpenSingleplayer(JsonObject params) {
+        String worldName = params.has("worldName") ? params.get("worldName").getAsString() : "spyglass_test";
+        boolean flat = !params.has("flat") || params.get("flat").getAsBoolean();
+        boolean reset = !params.has("reset") || params.get("reset").getAsBoolean();
+
+        CompletableFuture<JsonElement> future = new CompletableFuture<>();
+        Minecraft client = Minecraft.getInstance();
+        client.execute(() -> {
+            try {
+                LensVirtualMouse.clear();
+                LensCamera.reset();
+                if (client.level != null) {
+                    client.disconnect(new TitleScreen(), false);
+                }
+                this.pendingWorldName = worldName;
+                this.pendingSingleplayer = future;
+
+                var levelSource = client.getLevelSource();
+                boolean exists = levelSource.levelExists(worldName);
+                if (exists && reset) {
+                    try (var access = levelSource.createAccess(worldName)) {
+                        access.deleteLevel();
+                    }
+                    exists = false;
+                }
+
+                if (exists) {
+                    client.createWorldOpenFlows().openWorld(worldName, () -> client.gui.setScreen(new TitleScreen()));
+                } else {
+                    LevelSettings settings = new LevelSettings(
+                            worldName,
+                            GameType.CREATIVE,
+                            new LevelSettings.DifficultySettings(Difficulty.PEACEFUL, false, false),
+                            true,
+                            WorldDataConfiguration.DEFAULT
+                    );
+                    WorldOptions options = flat
+                            ? new WorldOptions(0L, false, false)
+                            : WorldOptions.defaultWithRandomSeed();
+                    Function<HolderLookup.Provider, WorldDimensions> dimsFn = flat
+                            ? registries -> registries
+                                    .lookupOrThrow(Registries.WORLD_PRESET)
+                                    .getOrThrow(WorldPresets.FLAT)
+                                    .value()
+                                    .createWorldDimensions()
+                            : WorldPresets::createNormalWorldDimensions;
+                    client.createWorldOpenFlows().createFreshLevel(
+                            worldName,
+                            settings,
+                            options,
+                            dimsFn,
+                            new TitleScreen()
+                    );
+                }
+            } catch (Exception e) {
+                this.pendingSingleplayer = null;
+                future.completeExceptionally(e);
+            }
+        });
+        return future;
+    }
+
+    private CompletableFuture<JsonElement> handleServerCommand(JsonObject params) {
+        String raw = params.get("command").getAsString().trim();
+        String cmd = raw.startsWith("/") ? raw.substring(1) : raw;
+
+        CompletableFuture<JsonElement> future = new CompletableFuture<>();
+        Minecraft client = Minecraft.getInstance();
+        client.execute(() -> {
+            IntegratedServer server = client.getSingleplayerServer();
+            if (server == null) {
+                future.completeExceptionally(new LensWebSocketServer.LensRpcException(
+                        "NO_INTEGRATED_SERVER",
+                        "No integrated singleplayer server is running"
+                ));
+                return;
+            }
+            server.execute(() -> {
+                try {
+                    server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), cmd);
+                    JsonObject res = new JsonObject();
+                    res.addProperty("executed", true);
+                    future.complete(res);
+                } catch (Exception e) {
+                    future.completeExceptionally(e);
+                }
+            });
+        });
+        return future;
     }
 
     private JsonElement handleSendCommand(Minecraft client, JsonObject params) {
@@ -560,9 +682,9 @@ public final class LensRpcRouter {
         int scale = Math.max(1, w.getGuiScale());
 
         JsonObject res = new JsonObject();
-        res.addProperty("protocolVersion", SpyglassLensMod.PROTOCOL_VERSION);
+        res.addProperty("protocolVersion", LensBootstrap.PROTOCOL_VERSION);
         res.addProperty("mcVersion", SharedConstants.getCurrentVersion().name());
-        res.addProperty("modVersion", SpyglassLensMod.MOD_VERSION);
+        res.addProperty("modVersion", LensBootstrap.MOD_VERSION);
         res.addProperty("inWorld", client.level != null && client.player != null);
         String addr = currentServerAddress(client);
         if (addr != null) res.addProperty("serverAddress", addr); else res.add("serverAddress", JsonNull.INSTANCE);

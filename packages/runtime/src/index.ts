@@ -3,6 +3,7 @@ export * from "./download.js";
 export * from "./java.js";
 export * from "./mojang.js";
 export * from "./fabric.js";
+export * from "./neoforge.js";
 export * from "./paper.js";
 export * from "./lens-rpc.js";
 export * from "./client-launcher.js";

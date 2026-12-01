@@ -51,10 +51,69 @@ scenes:
     await fsp.rm(tmpDir, { recursive: true, force: true });
   });
 
+  it("validates Fabric and NeoForge singleplayer mod shotfiles and enforces plugin on Paper", async () => {
+    const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "spyglass-mod-shotfile-"));
+    try {
+      const fabricYaml = path.join(tmpDir, "fabric.yaml");
+      await fsp.writeFile(
+        fabricYaml,
+        `loader: fabric
+mod: "build/libs/my-fabric-mod.jar"
+worldType: flat
+scenes:
+  - name: mod_test
+    actions:
+      - type: capture
+        name: hero
+`,
+        "utf8",
+      );
+      const fabricLoaded = await loadShotfile(fabricYaml);
+      expect(fabricLoaded.config.loader).toBe("fabric");
+      expect(fabricLoaded.config.mod).toBe("build/libs/my-fabric-mod.jar");
+      expect(fabricLoaded.config.worldType).toBe("flat");
+
+      const neoforgeYaml = path.join(tmpDir, "neoforge.yaml");
+      await fsp.writeFile(
+        neoforgeYaml,
+        `loader: neoforge
+mods:
+  - "build/libs/my-neoforge-mod.jar"
+scenes:
+  - name: nf_test
+    actions:
+      - type: capture
+        name: nf_hero
+`,
+        "utf8",
+      );
+      const nfLoaded = await loadShotfile(neoforgeYaml);
+      expect(nfLoaded.config.loader).toBe("neoforge");
+      expect(nfLoaded.config.mods).toEqual(["build/libs/my-neoforge-mod.jar"]);
+
+      const invalidPaper = path.join(tmpDir, "invalid.yaml");
+      await fsp.writeFile(
+        invalidPaper,
+        `loader: paper
+scenes:
+  - name: bad
+    actions:
+      - type: capture
+        name: bad
+`,
+        "utf8",
+      );
+      await expect(loadShotfile(invalidPaper)).rejects.toThrow(/plugin/i);
+    } finally {
+      await fsp.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it("constructs MCP server cleanly with inactive default session", () => {
     const { manager } = createSpyglassMcpServer();
     const status = manager.getStatus();
     expect(status.active).toBe(false);
+    expect(status.loader).toBe("paper");
     expect(status.mcVersion).toBe("26.3");
   });
 });

@@ -7,13 +7,18 @@ import { ProvisionedFabric } from "./fabric.js";
 import { JavaInfo } from "./java.js";
 import { LensRpcClient } from "./lens-rpc.js";
 import { ProvisionedMinecraft } from "./mojang.js";
+import { ProvisionedNeoForge } from "./neoforge.js";
 import { SpyglassPaths } from "./paths.js";
+
+export type ClientLoader = "fabric" | "neoforge";
 
 export interface ClientLaunchOptions {
   paths: SpyglassPaths;
   java: JavaInfo;
   minecraft: ProvisionedMinecraft;
-  fabric: ProvisionedFabric;
+  loader?: ClientLoader;
+  fabric?: ProvisionedFabric;
+  neoforge?: ProvisionedNeoForge;
   lensModJar: string;
   extraModJars?: string[];
   instanceName?: string;
@@ -69,20 +74,22 @@ function libraryArtifactKey(jarPath: string, librariesDir: string): string | nul
 
 export function mergeClasspath(
   librariesDir: string,
-  fabricLibs: string[],
+  loaderLibs: string[],
   vanillaLibs: string[],
-  clientJar: string,
+  clientJar?: string,
 ): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
 
-  for (const jar of [...fabricLibs, ...vanillaLibs]) {
+  for (const jar of [...loaderLibs, ...vanillaLibs]) {
     const key = libraryArtifactKey(jar, librariesDir) ?? jar;
     if (seen.has(key)) continue;
     seen.add(key);
     result.push(jar);
   }
-  result.push(clientJar);
+  if (clientJar) {
+    result.push(clientJar);
+  }
   return result;
 }
 
@@ -105,28 +112,43 @@ export class ManagedMinecraftClient {
   public readonly rpcPort: number;
   public readonly rpc: LensRpcClient;
   public readonly gameDir: string;
+  public readonly loader: ClientLoader;
   private proc: ChildProcess | null = null;
   private readonly logs: string[] = [];
+  private readonly errors: string[] = [];
 
   private constructor(
     private readonly opts: ClientLaunchOptions,
+    loader: ClientLoader,
     rpcPort: number,
     gameDir: string,
   ) {
+    this.loader = loader;
     this.rpcPort = rpcPort;
     this.gameDir = gameDir;
     this.rpc = new LensRpcClient(`ws://127.0.0.1:${rpcPort}`);
   }
 
   static async create(opts: ClientLaunchOptions): Promise<ManagedMinecraftClient> {
+    const loader: ClientLoader = opts.loader ?? (opts.neoforge && !opts.fabric ? "neoforge" : "fabric");
+    if (loader === "fabric" && !opts.fabric) {
+      throw new Error("ManagedMinecraftClient: 'fabric' runtime must be provided when loader='fabric'");
+    }
+    if (loader === "neoforge" && !opts.neoforge) {
+      throw new Error("ManagedMinecraftClient: 'neoforge' runtime must be provided when loader='neoforge'");
+    }
     const rpcPort = opts.rpcPort ?? (await findFreePort());
-    const instanceName = opts.instanceName ?? `verify-${opts.minecraft.version}`;
+    const instanceName = opts.instanceName ?? `verify-${loader}-${opts.minecraft.version}`;
     const gameDir = path.join(opts.paths.instancesDir, instanceName);
-    return new ManagedMinecraftClient(opts, rpcPort, gameDir);
+    return new ManagedMinecraftClient(opts, loader, rpcPort, gameDir);
   }
 
   get recentLogs(): string[] {
     return [...this.logs];
+  }
+
+  get capturedErrors(): string[] {
+    return [...this.errors];
   }
 
   get running(): boolean {
@@ -137,11 +159,11 @@ export class ManagedMinecraftClient {
     const modsDir = path.join(this.gameDir, "mods");
     await fsp.mkdir(modsDir, { recursive: true });
 
-    const modSources = [
-      this.opts.fabric.fabricApiJar,
-      this.opts.lensModJar,
-      ...(this.opts.extraModJars ?? []),
-    ];
+    const modSources: string[] = [];
+    if (this.loader === "fabric" && this.opts.fabric) {
+      modSources.push(this.opts.fabric.fabricApiJar);
+    }
+    modSources.push(this.opts.lensModJar, ...(this.opts.extraModJars ?? []));
     const desiredNames = new Set(modSources.map((s) => path.basename(s)));
 
     // Remove only stale jars not in the current mod set
@@ -179,19 +201,12 @@ export class ManagedMinecraftClient {
     if (this.running) return;
     await this.prepareInstance();
 
-    const { paths, java, minecraft, fabric } = this.opts;
+    const { paths, java, minecraft, fabric, neoforge } = this.opts;
     const username = this.opts.username ?? "SpyglassCam";
     const uuid = offlinePlayerUuid(username);
     const width = this.opts.width ?? 1280;
     const height = this.opts.height ?? 720;
     const mem = this.opts.memoryMb ?? 2048;
-
-    const classpath = mergeClasspath(
-      paths.librariesDir,
-      fabric.libraryJars,
-      minecraft.libraryJars,
-      minecraft.clientJar,
-    );
 
     const nativesDir = minecraft.nativesDir;
     const jvmArgs: string[] = [
@@ -209,8 +224,7 @@ export class ManagedMinecraftClient {
       `-Dorg.lwjgl.system.SharedLibraryExtractPath=${path.join(nativesDir, "lwjgl")}`,
       `-Dio.netty.native.workdir=${path.join(nativesDir, "netty")}`,
       `-Dminecraft.launcher.brand=Spyglass`,
-      `-Dminecraft.launcher.version=0.1.0`,
-      `-DFabricMcEmu= net.minecraft.client.main.Main `,
+      `-Dminecraft.launcher.version=0.2.0`,
       `-Dspyglass.rpc.port=${this.rpcPort}`,
       `-Dspyglass.background=${this.opts.background !== false ? "true" : "false"}`,
     ];
@@ -219,9 +233,38 @@ export class ManagedMinecraftClient {
       jvmArgs.unshift("-XstartOnFirstThread");
     }
 
+    let classpath: string[];
+    let mainClass: string;
+    let versionId: string;
+    let extraGameArgs: string[] = [];
+
+    if (this.loader === "neoforge" && neoforge) {
+      jvmArgs.push(...neoforge.jvmArgs);
+      classpath = mergeClasspath(
+        paths.librariesDir,
+        neoforge.libraryJars,
+        minecraft.libraryJars,
+      );
+      mainClass = neoforge.profile.mainClass;
+      versionId = neoforge.profile.id;
+      extraGameArgs = [...neoforge.gameArgs];
+    } else if (fabric) {
+      jvmArgs.push(`-DFabricMcEmu= net.minecraft.client.main.Main `);
+      classpath = mergeClasspath(
+        paths.librariesDir,
+        fabric.libraryJars,
+        minecraft.libraryJars,
+        minecraft.clientJar,
+      );
+      mainClass = fabric.profile.mainClass;
+      versionId = fabric.profile.id;
+    } else {
+      throw new Error(`Missing runtime profile for loader "${this.loader}"`);
+    }
+
     const gameArgs: string[] = [
       "--username", username,
-      "--version", fabric.profile.id,
+      "--version", versionId,
       "--gameDir", this.gameDir,
       "--assetsDir", minecraft.assetsDir,
       "--assetIndex", minecraft.assetIndexId,
@@ -231,6 +274,7 @@ export class ManagedMinecraftClient {
       "--versionType", "Spyglass",
       "--width", String(width),
       "--height", String(height),
+      ...extraGameArgs,
     ];
 
     if (this.opts.quickPlayServer) {
@@ -241,7 +285,7 @@ export class ManagedMinecraftClient {
       ...jvmArgs,
       "-cp",
       classpath.join(path.delimiter),
-      fabric.profile.mainClass,
+      mainClass,
       ...gameArgs,
     ];
 
@@ -257,6 +301,13 @@ export class ManagedMinecraftClient {
         if (!line) continue;
         this.logs.push(line);
         if (this.logs.length > 500) this.logs.shift();
+        if (
+          /\[[^\]]*\/ERROR\]/.test(line) &&
+          !/Failed to fetch|Couldn't connect to Realms|Yggdrasil|authlib|sessionserver|Signature/i.test(line)
+        ) {
+          this.errors.push(line);
+          if (this.errors.length > 200) this.errors.shift();
+        }
         this.opts.onLog?.(line, stream);
       }
     };

@@ -15,16 +15,24 @@ export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) 
 
   server.tool(
     "spyglass_session",
-    "Start, deploy/reload, check status, or stop a local Minecraft 26.3 Paper + warm Fabric Lens visual verification session.",
+    "Start, deploy/reload, check status, or stop a local Minecraft 26.3 visual verification session (Paper plugins, Fabric mods, or NeoForge mods).",
     {
       action: z.enum(["start", "deploy", "reload", "status", "stop"]),
-      pluginJar: z.string().optional().describe("Path to the primary plugin JAR to mount on Paper 26.3"),
-      extraPlugins: z.array(z.string()).optional().describe("Optional dependency plugin JAR paths"),
+      loader: z
+        .enum(["paper", "fabric", "neoforge"])
+        .optional()
+        .describe("Target loader: 'paper' (default, Paper server + warm Fabric Lens client), 'fabric' (Fabric singleplayer mod), or 'neoforge' (NeoForge singleplayer mod)"),
+      pluginJar: z.string().optional().describe("Path to the primary plugin JAR (when loader='paper')"),
+      extraPlugins: z.array(z.string()).optional().describe("Optional dependency plugin JAR paths (when loader='paper')"),
+      modJar: z.string().optional().describe("Path to the primary mod JAR (when loader='fabric' or 'neoforge')"),
+      extraMods: z.array(z.string()).optional().describe("Optional dependency mod JAR paths (when loader='fabric' or 'neoforge')"),
       mcVersion: z.string().optional().describe("Minecraft version (defaults to 26.3)"),
       profile: z.enum(["verify", "showcase"]).optional().describe("Runtime profile ('verify' vanilla fast, or 'showcase')"),
       shaders: z.boolean().optional().describe("Auto-provision Sodium+Iris 26.3 in showcase profile"),
-      resetWorld: z.boolean().optional().describe("Reset the flat test world before booting Paper"),
-      opPlayer: z.boolean().optional().describe("Whether to op the SpyglassCam test player (default true)"),
+      resetWorld: z.boolean().optional().describe("Reset the test world before starting"),
+      worldName: z.string().optional().describe("Singleplayer world folder name (when loader='fabric' or 'neoforge')"),
+      worldType: z.enum(["flat", "normal"]).optional().describe("Singleplayer world generator ('flat' default or 'normal')"),
+      opPlayer: z.boolean().optional().describe("Whether to op the SpyglassCam test player on Paper (default true)"),
     },
     async (args) => {
       try {
@@ -39,16 +47,24 @@ export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) 
               content: [{ type: "text", text: JSON.stringify({ stopped: true }, null, 2) }],
             };
           case "start": {
-            const jars = [
+            const pluginJars = [
               ...(args.pluginJar ? [args.pluginJar] : []),
               ...(args.extraPlugins ?? []),
             ];
+            const modJars = [
+              ...(args.modJar ? [args.modJar] : []),
+              ...(args.extraMods ?? []),
+            ];
             const res = await manager.start({
-              pluginJars: jars,
+              loader: args.loader,
+              pluginJars,
+              modJars,
               mcVersion: args.mcVersion,
               profile: args.profile,
               shaders: args.shaders,
               resetWorld: args.resetWorld,
+              worldName: args.worldName,
+              worldType: args.worldType,
               opPlayer: args.opPlayer,
             });
             return {
@@ -57,12 +73,17 @@ export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) 
           }
           case "deploy":
           case "reload": {
-            const jars =
+            const pluginJars =
               args.pluginJar || args.extraPlugins
                 ? [...(args.pluginJar ? [args.pluginJar] : []), ...(args.extraPlugins ?? [])]
                 : undefined;
+            const modJars =
+              args.modJar || args.extraMods
+                ? [...(args.modJar ? [args.modJar] : []), ...(args.extraMods ?? [])]
+                : undefined;
             const res = await manager.deploy({
-              pluginJars: jars,
+              pluginJars,
+              modJars,
               resetWorld: args.resetWorld,
               opPlayer: args.opPlayer,
             });

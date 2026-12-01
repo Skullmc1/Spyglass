@@ -141,10 +141,31 @@ export const ClearChatResultSchema = z.object({
   cleared: z.boolean(),
 });
 
+export const OpenSingleplayerParamsSchema = z.object({
+  worldName: z.string().min(1).default("spyglass_test"),
+  flat: z.boolean().default(true),
+  reset: z.boolean().default(true),
+  timeoutMs: z.number().int().positive().default(60_000),
+});
+export const OpenSingleplayerResultSchema = z.object({
+  joined: z.boolean(),
+  worldName: z.string(),
+  playerName: z.string(),
+});
+
+export const ServerCommandParamsSchema = z.object({
+  command: z.string().min(1),
+});
+export const ServerCommandResultSchema = z.object({
+  executed: z.boolean(),
+});
+
 export const LensMethodMap = {
   ping: { params: PingParamsSchema, result: PingResultSchema },
   connect: { params: ConnectParamsSchema, result: ConnectResultSchema },
   disconnect: { params: DisconnectParamsSchema, result: DisconnectResultSchema },
+  open_singleplayer: { params: OpenSingleplayerParamsSchema, result: OpenSingleplayerResultSchema },
+  server_command: { params: ServerCommandParamsSchema, result: ServerCommandResultSchema },
   get_state: { params: z.object({}), result: ClientStateSchema },
   send_command: { params: SendCommandParamsSchema, result: SendCommandResultSchema },
   wait_ready: { params: WaitReadyParamsSchema, result: WaitReadyResultSchema },

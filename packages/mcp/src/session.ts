@@ -20,9 +20,10 @@ import { CaptureRegionSchema, ClientState } from "@spyglass/protocol";
 import {
   DEFAULT_MC_VERSION,
   ManagedMinecraftClient,
-  provisionAll,
-  ProvisionAllResult,
+  provisionForLoader,
+  ProvisionLoaderResult,
   provisionShowcaseMods,
+  SpyglassLoader,
 } from "@spyglass/runtime";
 import { ManagedPaperServer } from "@spyglass/server";
 
@@ -178,11 +179,31 @@ export interface RunBatchResult {
   stepsExecuted: number;
 }
 
-export interface StartSessionOptions {
+export interface SessionLifecycleResult {
+  status: string;
+  loader: SpyglassLoader;
+  mcVersion: string;
+  profile: "verify" | "showcase";
+  shadersEnabled?: boolean;
+  profileWarnings?: string[];
+  serverAddress: string | null;
+  worldName?: string | null;
+  startupSeconds: number | null;
+  playerName: string;
   pluginJars: string[];
+  modJars: string[];
+  serverErrors: string[];
+}
+
+export interface StartSessionOptions {
+  loader?: SpyglassLoader;
+  pluginJars?: string[];
+  modJars?: string[];
   mcVersion?: string;
   lensModJar?: string;
   resetWorld?: boolean;
+  worldName?: string;
+  worldType?: "flat" | "normal";
   opPlayer?: boolean;
   username?: string;
   instanceName?: string;
@@ -190,20 +211,49 @@ export interface StartSessionOptions {
   shaders?: boolean;
 }
 
-export function resolveDefaultLensJar(): string {
-  if (process.env.SPYGLASS_LENS_JAR && fs.existsSync(process.env.SPYGLASS_LENS_JAR)) {
-    return path.resolve(process.env.SPYGLASS_LENS_JAR);
+function findNewestBuiltJar(libsDir: string, prefix: string): string | null {
+  if (!fs.existsSync(libsDir)) return null;
+  const entries = fs
+    .readdirSync(libsDir)
+    .filter(
+      (f) =>
+        f.startsWith(prefix) &&
+        f.endsWith(".jar") &&
+        !f.endsWith("-sources.jar") &&
+        !f.endsWith("-javadoc.jar") &&
+        !f.endsWith("-dev.jar"),
+    )
+    .map((f) => {
+      const full = path.join(libsDir, f);
+      return { full, mtimeMs: fs.statSync(full).mtimeMs };
+    })
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return entries[0]?.full ?? null;
+}
+
+export function resolveDefaultLensJar(loader: "fabric" | "neoforge" = "fabric"): string {
+  const envKey = loader === "neoforge" ? "SPYGLASS_NEOFORGE_LENS_JAR" : "SPYGLASS_LENS_JAR";
+  const envPath = process.env[envKey];
+  if (envPath && fs.existsSync(envPath)) {
+    return path.resolve(envPath);
   }
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const candidates = [
-    path.resolve(here, "../../../mods/lens/build/libs/spyglass-lens-0.1.0.jar"),
-    path.resolve(process.cwd(), "mods/lens/build/libs/spyglass-lens-0.1.0.jar"),
+  const modDir = loader === "neoforge" ? "mods/lens-neoforge/build/libs" : "mods/lens/build/libs";
+  const prefix = loader === "neoforge" ? "spyglass-lens-neoforge-" : "spyglass-lens-";
+  const candidateDirs = [
+    path.resolve(here, `../../../${modDir}`),
+    path.resolve(process.cwd(), modDir),
   ];
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
+  for (const dir of candidateDirs) {
+    const found = findNewestBuiltJar(dir, prefix);
+    if (found) return found;
   }
+  const buildHint =
+    loader === "neoforge"
+      ? "./mods/lens-neoforge/gradlew -p mods/lens-neoforge build"
+      : "./mods/lens/gradlew -p mods/lens build";
   throw new Error(
-    `Could not locate spyglass-lens JAR. Build it with "./mods/lens/gradlew -p mods/lens build" or set SPYGLASS_LENS_JAR.`,
+    `Could not locate ${prefix}*.jar. Build it with "${buildHint}" or set ${envKey}.`,
   );
 }
 
@@ -255,49 +305,88 @@ function buildStudioCommands(preset: "pedestal" | "plaza" | "dark_void", center:
 }
 
 export class SpyglassSessionManager {
-  private env: ProvisionAllResult | null = null;
+  private env: ProvisionLoaderResult | null = null;
   private server: ManagedPaperServer | null = null;
   private client: ManagedMinecraftClient | null = null;
+  private loader: SpyglassLoader = "paper";
   private pluginJars: string[] = [];
+  private modJars: string[] = [];
   private mcVersion = DEFAULT_MC_VERSION;
   private username = "SpyglassCam";
   private profile: "verify" | "showcase" = "verify";
   private shadersEnabled = false;
+  private worldName = "spyglass_test";
+  private worldType: "flat" | "normal" = "flat";
+  private lensModJarOverride?: string;
+  private instanceNameOverride?: string;
 
   get isActive(): boolean {
-    return Boolean(this.server?.isReady && this.client?.running && this.client.rpc.connected);
+    if (this.loader === "paper") {
+      return Boolean(this.server?.isReady && this.client?.running && this.client.rpc.connected);
+    }
+    return Boolean(this.client?.running && this.client.rpc.connected);
+  }
+
+  get activeLoader(): SpyglassLoader {
+    return this.loader;
   }
 
   get playerUsername(): string {
     return this.username;
   }
 
+  private getCapturedErrors(): string[] {
+    if (this.loader === "paper" && this.server) {
+      return this.server.capturedErrors;
+    }
+    return this.client?.capturedErrors ?? [];
+  }
+
+  private async sendServerCommand(command: string): Promise<void> {
+    if (this.loader === "paper" && this.server) {
+      this.server.sendCommand(command);
+      return;
+    }
+    await this.client!.rpc.call("server_command", { command });
+  }
+
   getStatus() {
     return {
       active: this.isActive,
+      loader: this.loader,
       mcVersion: this.mcVersion,
       profile: this.profile,
       shadersEnabled: this.shadersEnabled,
       serverRunning: this.server?.running ?? false,
       serverAddress: this.server?.address ?? null,
+      worldName: this.loader === "paper" ? null : this.worldName,
       clientRunning: this.client?.running ?? false,
       rpcConnected: this.client?.rpc.connected ?? false,
       pluginJars: this.pluginJars,
-      serverErrorCount: this.server?.capturedErrors.length ?? 0,
+      modJars: this.modJars,
+      serverErrorCount: this.getCapturedErrors().length,
     };
   }
 
-  async start(opts: StartSessionOptions) {
+  async start(opts: StartSessionOptions): Promise<SessionLifecycleResult> {
+    const loader: SpyglassLoader = opts.loader ?? "paper";
     const mcVersion = opts.mcVersion ?? DEFAULT_MC_VERSION;
     const profile = opts.profile ?? "verify";
     const shaders = Boolean(opts.shaders && profile === "showcase");
-    const lensJar = opts.lensModJar ? path.resolve(opts.lensModJar) : resolveDefaultLensJar();
-    const resolvedPlugins = opts.pluginJars.map((p) => path.resolve(p));
-    for (const p of resolvedPlugins) {
+    const clientLoader: "fabric" | "neoforge" = loader === "neoforge" ? "neoforge" : "fabric";
+    const lensJar = opts.lensModJar
+      ? path.resolve(opts.lensModJar)
+      : resolveDefaultLensJar(clientLoader);
+
+    const resolvedPlugins = (opts.pluginJars ?? []).map((p) => path.resolve(p));
+    const resolvedMods = (opts.modJars ?? []).map((m) => path.resolve(m));
+    for (const p of [...resolvedPlugins, ...resolvedMods]) {
       await fsp.access(p);
     }
 
     if (
+      loader === "paper" &&
+      this.loader === "paper" &&
       this.client?.running &&
       this.client.rpc.connected &&
       this.mcVersion === mcVersion &&
@@ -305,76 +394,164 @@ export class SpyglassSessionManager {
       this.shadersEnabled === shaders &&
       this.server
     ) {
-      return this.deploy({ pluginJars: resolvedPlugins, resetWorld: opts.resetWorld, opPlayer: opts.opPlayer });
+      return this.deploy({
+        pluginJars: resolvedPlugins,
+        resetWorld: opts.resetWorld,
+        opPlayer: opts.opPlayer,
+      });
     }
 
     await this.stop();
+    this.loader = loader;
     this.mcVersion = mcVersion;
     this.pluginJars = resolvedPlugins;
+    this.modJars = resolvedMods;
     this.username = opts.username ?? "SpyglassCam";
     this.profile = profile;
     this.shadersEnabled = shaders;
+    this.worldName = opts.worldName ?? "spyglass_test";
+    this.worldType = opts.worldType ?? "flat";
+    this.lensModJarOverride = opts.lensModJar;
+    this.instanceNameOverride = opts.instanceName;
 
-    this.env = await provisionAll({ mcVersion });
-    const extraModJars: string[] = [];
+    this.env = await provisionForLoader(loader, { mcVersion });
+    const showcaseModJars: string[] = [];
     const profileWarnings: string[] = [];
     if (shaders) {
-      const sm = await provisionShowcaseMods(this.env.paths, mcVersion);
-      if (sm.sodiumJar) extraModJars.push(sm.sodiumJar);
-      if (sm.irisJar) extraModJars.push(sm.irisJar);
+      const sm = await provisionShowcaseMods(this.env.paths, mcVersion, clientLoader);
+      if (sm.sodiumJar) showcaseModJars.push(sm.sodiumJar);
+      if (sm.irisJar) showcaseModJars.push(sm.irisJar);
       profileWarnings.push(...sm.warnings);
     }
 
     const instancePrefix = opts.instanceName ?? (profile === "showcase" ? "showcase" : "mcp");
 
-    this.server = await ManagedPaperServer.create({
-      java: this.env.java,
-      paperJar: this.env.paper.jarPath,
-      workDir: path.join(this.env.paths.instancesDir, `${instancePrefix}-paper`),
-      pluginJars: resolvedPlugins,
-      resetWorld: opts.resetWorld,
-    });
+    if (loader === "paper") {
+      this.server = await ManagedPaperServer.create({
+        java: this.env.java,
+        paperJar: this.env.paper!.jarPath,
+        workDir: path.join(this.env.paths.instancesDir, `${instancePrefix}-paper`),
+        pluginJars: resolvedPlugins,
+        resetWorld: opts.resetWorld,
+      });
 
+      this.client = await ManagedMinecraftClient.create({
+        paths: this.env.paths,
+        java: this.env.java,
+        minecraft: this.env.minecraft,
+        loader: "fabric",
+        fabric: this.env.fabric!,
+        lensModJar: lensJar,
+        extraModJars: showcaseModJars,
+        username: this.username,
+        instanceName: `${instancePrefix}-client`,
+      });
+
+      const [serverStart] = await Promise.all([this.server.start(), this.client.start()]);
+      const conn = await this.client.rpc.call(
+        "connect",
+        { host: "127.0.0.1", port: this.server.port, timeoutMs: 30_000 },
+        35_000,
+      );
+
+      if (opts.opPlayer !== false) {
+        this.server.sendCommand(`op ${this.username}`);
+      }
+      await this.client.rpc.call("wait_ready", { settleFrames: 4, timeoutMs: 20_000 }, 25_000);
+
+      return {
+        status: "ready",
+        loader,
+        mcVersion,
+        profile,
+        shadersEnabled: shaders && showcaseModJars.length > 0,
+        profileWarnings,
+        serverAddress: this.server.address,
+        startupSeconds: serverStart.startupSeconds ?? null,
+        playerName: conn.playerName,
+        pluginJars: resolvedPlugins,
+        modJars: [],
+        serverErrors: this.server.capturedErrors,
+      };
+    }
+
+    // Fabric or NeoForge singleplayer mod session
+    const tStart = Date.now();
     this.client = await ManagedMinecraftClient.create({
       paths: this.env.paths,
       java: this.env.java,
       minecraft: this.env.minecraft,
+      loader: clientLoader,
       fabric: this.env.fabric,
+      neoforge: this.env.neoforge,
       lensModJar: lensJar,
-      extraModJars,
+      extraModJars: [...resolvedMods, ...showcaseModJars],
       username: this.username,
-      instanceName: `${instancePrefix}-client`,
+      instanceName: `${instancePrefix}-${clientLoader}`,
     });
 
-    const [serverStart] = await Promise.all([this.server.start(), this.client.start()]);
-    const conn = await this.client.rpc.call(
-      "connect",
-      { host: "127.0.0.1", port: this.server.port, timeoutMs: 30_000 },
-      35_000,
+    await this.client.start(90_000);
+    const sp = await this.client.rpc.call(
+      "open_singleplayer",
+      {
+        worldName: this.worldName,
+        flat: this.worldType !== "normal",
+        reset: opts.resetWorld ?? true,
+        timeoutMs: 60_000,
+      },
+      65_000,
     );
-
-    if (opts.opPlayer !== false) {
-      this.server.sendCommand(`op ${this.username}`);
-    }
-    await this.client.rpc.call("wait_ready", { settleFrames: 4, timeoutMs: 20_000 }, 25_000);
+    await this.client.rpc.call("wait_ready", { settleFrames: 4, timeoutMs: 25_000 }, 30_000);
 
     return {
       status: "ready",
+      loader,
       mcVersion,
       profile,
-      shadersEnabled: shaders && extraModJars.length > 0,
+      shadersEnabled: shaders && showcaseModJars.length > 0,
       profileWarnings,
-      serverAddress: this.server.address,
-      startupSeconds: serverStart.startupSeconds ?? null,
-      playerName: conn.playerName,
-      pluginJars: resolvedPlugins,
-      serverErrors: this.server.capturedErrors,
+      serverAddress: null,
+      worldName: sp.worldName,
+      startupSeconds: Number(((Date.now() - tStart) / 1000).toFixed(2)),
+      playerName: sp.playerName,
+      pluginJars: [],
+      modJars: resolvedMods,
+      serverErrors: this.client.capturedErrors,
     };
   }
 
-  async deploy(opts: { pluginJars?: string[]; resetWorld?: boolean; opPlayer?: boolean }) {
-    if (!this.server || !this.client || !this.client.running) {
+  async deploy(opts: {
+    pluginJars?: string[];
+    modJars?: string[];
+    resetWorld?: boolean;
+    opPlayer?: boolean;
+  }): Promise<SessionLifecycleResult> {
+    if (!this.client || !this.client.running) {
       throw new Error("No active Spyglass session. Call spyglass_session(action='start') first.");
+    }
+
+    if (this.loader !== "paper") {
+      const nextMods = opts.modJars
+        ? opts.modJars.map((m) => path.resolve(m))
+        : this.modJars;
+      const res = await this.start({
+        loader: this.loader,
+        modJars: nextMods,
+        mcVersion: this.mcVersion,
+        lensModJar: this.lensModJarOverride,
+        resetWorld: opts.resetWorld ?? true,
+        worldName: this.worldName,
+        worldType: this.worldType,
+        username: this.username,
+        instanceName: this.instanceNameOverride,
+        profile: this.profile,
+        shaders: this.shadersEnabled,
+      });
+      return { ...res, status: "reloaded" };
+    }
+
+    if (!this.server) {
+      throw new Error("No active Paper server in session. Call spyglass_session(action='start') first.");
     }
     const nextPlugins = opts.pluginJars
       ? opts.pluginJars.map((p) => path.resolve(p))
@@ -398,12 +575,14 @@ export class SpyglassSessionManager {
 
     return {
       status: "reloaded",
+      loader: this.loader,
       mcVersion: this.mcVersion,
       profile: this.profile,
       serverAddress: this.server.address,
       startupSeconds: restartInfo.startupSeconds ?? null,
       playerName: conn.playerName,
       pluginJars: nextPlugins,
+      modJars: [],
       serverErrors: this.server.capturedErrors,
     };
   }
@@ -411,7 +590,7 @@ export class SpyglassSessionManager {
   async inspect(): Promise<{ state: ClientState; serverErrors: string[]; lintFindings: LintFinding[] }> {
     this.assertReady();
     const state = await this.client!.rpc.call("get_state", {});
-    const serverErrors = this.server!.capturedErrors;
+    const serverErrors = this.getCapturedErrors();
     const lintFindings = lintClientState(state, serverErrors);
     return { state, serverErrors, lintFindings };
   }
@@ -422,13 +601,12 @@ export class SpyglassSessionManager {
   ): Promise<RunBatchResult> {
     this.assertReady();
     const client = this.client!;
-    const server = this.server!;
     const outDir = path.resolve(options?.outputDir ?? ".spyglass/output");
     await fsp.mkdir(outDir, { recursive: true });
 
     const preState = await client.rpc.call("get_state", {});
     const chatStartIndex = options?.chatStartIndex ?? preState.recentChat.length;
-    const errorOffset = server.capturedErrors.length;
+    const errorOffset = this.getCapturedErrors().length;
     const captures: CapturedArtifact[] = [];
     const clips: RecordedClip[] = [];
     const extraFindings: LintFinding[] = [];
@@ -443,7 +621,7 @@ export class SpyglassSessionManager {
           await client.rpc.call("send_command", { command: action.command });
           break;
         case "console":
-          server.sendCommand(action.command);
+          await this.sendServerCommand(action.command);
           break;
         case "wait":
           await new Promise((r) => setTimeout(r, action.ms));
@@ -532,7 +710,7 @@ export class SpyglassSessionManager {
           break;
         case "build_studio": {
           for (const cmd of buildStudioCommands(action.preset, action.center)) {
-            server.sendCommand(cmd);
+            await this.sendServerCommand(cmd);
           }
           await new Promise((r) => setTimeout(r, 350));
           break;
@@ -560,7 +738,7 @@ export class SpyglassSessionManager {
     }
 
     const state = await client.rpc.call("get_state", {});
-    const serverErrors = server.capturedErrors.slice(errorOffset);
+    const serverErrors = this.getCapturedErrors().slice(errorOffset);
     const lintFindings = [
       ...lintClientState(state, serverErrors, { chatStartIndex }),
       ...extraFindings,

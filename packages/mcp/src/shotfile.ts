@@ -28,17 +28,32 @@ export const SceneSchema = z.object({
   assert: SceneAssertSchema.optional(),
 });
 
-export const ShotfileSchema = z.object({
-  mcVersion: z.string().default(DEFAULT_MC_VERSION),
-  profile: z.enum(["verify", "showcase"]).default("verify"),
-  shaders: z.boolean().default(false),
-  plugin: z.string().min(1),
-  extraPlugins: z.array(z.string()).default([]),
-  outputDir: z.string().default(".spyglass/output"),
-  baselinesDir: z.string().default(".spyglass/baselines"),
-  resetWorld: z.boolean().default(false),
-  scenes: z.array(SceneSchema).min(1),
-});
+export const ShotfileSchema = z
+  .object({
+    mcVersion: z.string().default(DEFAULT_MC_VERSION),
+    loader: z.enum(["paper", "fabric", "neoforge"]).default("paper"),
+    profile: z.enum(["verify", "showcase"]).default("verify"),
+    shaders: z.boolean().default(false),
+    plugin: z.string().min(1).optional(),
+    extraPlugins: z.array(z.string()).default([]),
+    mod: z.string().min(1).optional(),
+    mods: z.array(z.string()).default([]),
+    worldName: z.string().min(1).default("spyglass_test"),
+    worldType: z.enum(["flat", "normal"]).default("flat"),
+    outputDir: z.string().default(".spyglass/output"),
+    baselinesDir: z.string().default(".spyglass/baselines"),
+    resetWorld: z.boolean().default(false),
+    scenes: z.array(SceneSchema).min(1),
+  })
+  .superRefine((cfg, ctx) => {
+    if (cfg.loader === "paper" && !cfg.plugin) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["plugin"],
+        message: 'Shotfile with loader "paper" must specify "plugin".',
+      });
+    }
+  });
 export type ShotfileConfig = z.infer<typeof ShotfileSchema>;
 
 export interface CaptureBaselineResult {
@@ -95,10 +110,20 @@ export async function runShotfile(
   const tStart = Date.now();
   const { config, baseDir, resolvedPath } = await loadShotfile(shotfilePath);
 
-  const pluginJars = [
-    path.resolve(baseDir, config.plugin),
-    ...config.extraPlugins.map((p) => path.resolve(baseDir, p)),
-  ];
+  const pluginJars =
+    config.loader === "paper"
+      ? [
+          ...(config.plugin ? [path.resolve(baseDir, config.plugin)] : []),
+          ...config.extraPlugins.map((p) => path.resolve(baseDir, p)),
+        ]
+      : [];
+  const modJars =
+    config.loader !== "paper"
+      ? [
+          ...(config.mod ? [path.resolve(baseDir, config.mod)] : []),
+          ...config.mods.map((m) => path.resolve(baseDir, m)),
+        ]
+      : [];
   const outputDir = path.resolve(baseDir, config.outputDir);
   const baselinesDir = path.resolve(baseDir, config.baselinesDir);
 
@@ -106,18 +131,22 @@ export async function runShotfile(
   const manager = options?.manager ?? new SpyglassSessionManager();
 
   try {
-    if (!manager.isActive) {
+    if (!manager.isActive || manager.activeLoader !== config.loader) {
       await manager.start({
+        loader: config.loader,
         pluginJars,
+        modJars,
         mcVersion: config.mcVersion,
         profile: config.profile,
         shaders: config.shaders,
         lensModJar: options?.lensModJar,
         resetWorld: config.resetWorld,
+        worldName: config.worldName,
+        worldType: config.worldType,
         instanceName: config.profile === "showcase" ? "showcase-shotfile" : "shotfile",
       });
     } else if (options?.redeploy) {
-      await manager.deploy({ pluginJars, resetWorld: config.resetWorld });
+      await manager.deploy({ pluginJars, modJars, resetWorld: config.resetWorld });
     }
 
     const filterSet = options?.onlyScenes?.length ? new Set(options.onlyScenes) : null;
@@ -133,10 +162,12 @@ export async function runShotfile(
       const sceneBaselineDir = path.join(baselinesDir, safeScene);
 
       const prefixActions = [];
-      if (scene.op === true) {
-        prefixActions.push({ type: "console" as const, command: `op ${manager.playerUsername}` });
-      } else if (scene.op === false) {
-        prefixActions.push({ type: "console" as const, command: `deop ${manager.playerUsername}` });
+      if (config.loader === "paper") {
+        if (scene.op === true) {
+          prefixActions.push({ type: "console" as const, command: `op ${manager.playerUsername}` });
+        } else if (scene.op === false) {
+          prefixActions.push({ type: "console" as const, command: `deop ${manager.playerUsername}` });
+        }
       }
 
       const batch = await manager.runActions([...prefixActions, ...scene.actions], {

@@ -1,16 +1,16 @@
 # AGENTS.md — Using & Developing Spyglass
 
 This guide is for AI coding agents (Antigravity, Claude Code, Cursor, Codex, OpenCode, etc.) that either:
-1. **Use Spyglass** to visually verify and take showcase screenshots while building Minecraft **26.3** Paper plugins, or
+1. **Use Spyglass** to visually verify and take showcase screenshots while building Minecraft **26.3** Paper plugins, Fabric mods, or NeoForge mods, or
 2. **Contribute to Spyglass** itself.
 
 ---
 
-## Part 1: Using Spyglass to Verify & Showcase a Paper 26.3 Plugin
+## Part 1: Using Spyglass to Verify & Showcase a 26.3 Plugin or Mod
 
 ### 1. Registering the Spyglass MCP Server
 
-Ensure Spyglass is built once (`pnpm install && pnpm build` and `./mods/lens/gradlew -p mods/lens build`), then register the stdio MCP server:
+Ensure Spyglass is built once (`pnpm install && pnpm build`, `./mods/lens/gradlew -p mods/lens build`, and `./mods/lens-neoforge/gradlew -p mods/lens-neoforge build` for NeoForge), then register the stdio MCP server:
 
 ```json
 {
@@ -33,10 +33,17 @@ node <PATH_TO_SPYGLASS>/packages/cli/dist/index.js run spyglass.yaml
 
 Follow this tight loop whenever you edit a plugin's GUI, lore, tooltips, chat/MiniMessage formatting, scoreboard, ActionBar, Title, custom items, or holograms:
 
-1. **Build the plugin JAR** (e.g. `./gradlew build` or `mvn package`).
-2. **Start or hot-redeploy the session** via `spyglass_session`:
-   - First run: `spyglass_session({ action: "start", pluginJar: "build/libs/MyPlugin.jar", resetWorld: true })`
-   - Subsequent edits: `spyglass_session({ action: "deploy", pluginJar: "build/libs/MyPlugin.jar" })` — keeps the Minecraft 26.3 client **warm** and only restarts the lightweight local Paper server (~10–15s total).
+1. **Build the plugin or mod JAR** (e.g. `./gradlew build` or `mvn package`).
+2. **Start or redeploy the session** via `spyglass_session`:
+   - **Paper 26.3 plugin** (`loader: "paper"`, default):
+     - First run: `spyglass_session({ action: "start", pluginJar: "build/libs/MyPlugin.jar", resetWorld: true })`
+     - Subsequent edits: `spyglass_session({ action: "deploy", pluginJar: "build/libs/MyPlugin.jar" })` — keeps the Minecraft 26.3 client **warm** and only restarts the lightweight local Paper server (~10–15s total).
+   - **Fabric 26.3 mod** (`loader: "fabric"`, Fabric API auto-mounted):
+     - `spyglass_session({ action: "start", loader: "fabric", modJar: "build/libs/my-fabric-mod.jar", resetWorld: true })`
+     - Subsequent edits: `spyglass_session({ action: "deploy", modJar: "build/libs/my-fabric-mod.jar" })` — restarts the singleplayer client cleanly with the rebuilt mod JAR.
+   - **NeoForge 26.3 mod** (`loader: "neoforge"`):
+     - `spyglass_session({ action: "start", loader: "neoforge", modJar: "build/libs/my-neoforge-mod.jar", resetWorld: true })`
+     - Subsequent edits: `spyglass_session({ action: "deploy", modJar: "build/libs/my-neoforge-mod.jar" })`
 3. **Discover unknown GUIs with `overlay: "slot_indices"`:**
    - Never guess slot indices! Open the GUI and capture with `region: "gui", padding: 0, overlay: "slot_indices"`.
    - Inspect the returned `.overlay.png` image + `state.screen.slots` JSON to learn every exact slot number, item ID, display name, and lore line.
@@ -57,15 +64,20 @@ Follow this tight loop whenever you edit a plugin's GUI, lore, tooltips, chat/Mi
 ### 3. Complete MCP Tool & Action Reference
 
 #### `spyglass_session`
-Manage the local Paper 26.3 + warm Fabric 26.3 Lens client lifecycle.
+Manage the local Paper 26.3 + warm Fabric Lens session, OR a singleplayer Fabric 26.3 / NeoForge 26.3 mod session.
 - `action`: `"start" | "deploy" | "reload" | "status" | "stop"`
-- `pluginJar`: path to primary plugin `.jar`
-- `extraPlugins`: optional array of dependency plugin `.jar` paths
+- `loader`: `"paper"` (default), `"fabric"`, or `"neoforge"`
+- `pluginJar`: path to primary Paper plugin `.jar` (when `loader: "paper"`)
+- `extraPlugins`: optional array of Paper dependency plugin `.jar` paths
+- `modJar`: path to primary Fabric/NeoForge mod `.jar` (when `loader: "fabric" | "neoforge"`)
+- `extraMods`: optional array of dependency mod `.jar` paths (Fabric API is auto-mounted for Fabric)
 - `mcVersion`: default `"26.3"`
 - `profile`: `"verify"` (default, fast vanilla) or `"showcase"`
-- `shaders`: boolean (in `"showcase"` profile, auto-provisions Sodium + Iris 26.3)
+- `shaders`: boolean (in `"showcase"` profile, auto-provisions Sodium + Iris 26.3 for the active loader)
 - `resetWorld`: boolean (recommended `true` for deterministic visual regression tests)
-- `opPlayer`: boolean (default `true`; set `false` to test non-OP permissions)
+- `worldName`: singleplayer world folder name (`"spyglass_test"` default)
+- `worldType`: `"flat"` (default classic superflat at Y=-60) or `"normal"`
+- `opPlayer`: boolean (Paper only, default `true`; set `false` to test non-OP permissions)
 
 #### `spyglass_run`
 Execute a batched sequence of actions in **one** MCP round-trip. Always batch setup + wait + capture together instead of making 10 separate calls.
@@ -128,8 +140,9 @@ pnpm install
 pnpm build
 pnpm test
 
-# Fabric 26.3 Lens Mod (Java 25, Gradle 9.9.3 + Fabric Loom 1.19.6, unobfuscated MC 26.3)
+# Fabric 26.3 & NeoForge 26.3 Lens Mods (Java 25, Gradle 9.9.3, unobfuscated MC 26.3)
 ./mods/lens/gradlew -p mods/lens build --no-daemon
+./mods/lens-neoforge/gradlew -p mods/lens-neoforge build --no-daemon
 
 # Fixture Paper 26.3 demo plugin
 ./fixtures/demo-plugin/gradlew -p fixtures/demo-plugin build --no-daemon
@@ -137,6 +150,8 @@ pnpm test
 # End-to-end live verification suites
 pnpm spyglass smoke
 pnpm spyglass smoke-m1
+pnpm spyglass smoke-fabric
+pnpm spyglass smoke-neoforge
 pnpm spyglass run fixtures/demo-plugin/spyglass.yaml
 pnpm spyglass run fixtures/demo-plugin/showcase.yaml
 ```
@@ -144,9 +159,9 @@ pnpm spyglass run fixtures/demo-plugin/showcase.yaml
 ### Adding a New In-Game RPC Method
 
 1. Add request/result Zod schemas and register the method in `packages/protocol/src/rpc.ts`.
-2. Implement the handler on the Minecraft render thread in `mods/lens/src/main/java/dev/spyglass/lens/LensRpcRouter.java` (and any Mixins in `mods/lens/src/main/java/dev/spyglass/lens/mixin/` + `spyglass-lens.mixins.json`).
+2. Implement the handler on the Minecraft render thread in `mods/lens/src/main/java/dev/spyglass/lens/LensRpcRouter.java` (and any Mixins in `mods/lens/src/main/java/dev/spyglass/lens/mixin/` + `spyglass-lens.mixins.json`). Keep `LensRpcRouter.java` loader-agnostic (zero Fabric/NeoForge imports) so `mods/lens-neoforge` inherits it automatically!
 3. Expose the action in `RunActionSchema` and `runActions()` inside `packages/mcp/src/session.ts`.
-4. Rebuild both `pnpm build` and `./mods/lens/gradlew -p mods/lens build --no-daemon`, then add unit tests + live shotfile verification.
+4. Rebuild `pnpm build`, `./mods/lens/gradlew -p mods/lens build --no-daemon`, and `./mods/lens-neoforge/gradlew -p mods/lens-neoforge build --no-daemon`, then add unit tests + live shotfile verification.
 
 ### Key Architectural Notes (Minecraft 26.3)
 

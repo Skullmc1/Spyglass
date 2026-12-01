@@ -18,12 +18,22 @@ describe("@spyglass/protocol", () => {
     expect(parsed.params).toEqual({});
   });
 
-  it("validates connect, hover_slot, and click_slot params", () => {
+  it("validates connect, hover_slot, click_slot, open_singleplayer, and server_command params", () => {
     expect(LensMethodMap.connect.params.parse({ host: "127.0.0.1", port: 25565 }).timeoutMs).toBe(
       30_000,
     );
     expect(LensMethodMap.click_slot.params.parse({ slot: 11 }).button).toBe("left");
     expect(LensMethodMap.hover_slot.params.parse({ slot: 13 }).slot).toBe(13);
+
+    const sp = LensMethodMap.open_singleplayer.params.parse({});
+    expect(sp.worldName).toBe("spyglass_test");
+    expect(sp.flat).toBe(true);
+    expect(sp.reset).toBe(true);
+    expect(sp.timeoutMs).toBe(60_000);
+
+    expect(LensMethodMap.server_command.params.parse({ command: "time set noon" }).command).toBe(
+      "time set noon",
+    );
   });
 
   it("validates enriched ClientState with lore, title, actionbar, and nearbyDisplays", () => {

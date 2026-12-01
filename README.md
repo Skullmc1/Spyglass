@@ -1,16 +1,34 @@
 # Spyglass
 
-**Visual verification and automated showcase studio for AI agents developing Minecraft 26.3 Paper plugins.**
+**Visual verification and automated showcase studio for AI agents developing Minecraft 26.3 Paper plugins, Fabric mods, and NeoForge mods.**
 
-AI coding agents can compile Java plugins and run unit tests, but they are blind to what players actually see—missing textures, clipped tooltips, leaked MiniMessage tags, misaligned chest GUIs, broken holograms, and messy chat/HUD formatting. **Spyglass** closes that loop locally: it manages its own **Minecraft 26.3** client and **Paper 26.3** server, renders your plugin directly from Minecraft's framebuffer, extracts structured UI telemetry, runs automated visual/text linters, diffs against golden baselines, and produces showcase-ready marketing cards and orbital WebP/GIF/MP4 turntables.
+AI coding agents can compile Java plugins and mods and run unit tests, but they are blind to what players actually see—missing textures, clipped tooltips, leaked MiniMessage tags, misaligned chest GUIs, broken block models/holograms, and messy chat/HUD overlays. **Spyglass** closes that loop locally: it manages its own **Minecraft 26.3** client, **Fabric**, **NeoForge**, and **Paper 26.3** runtimes, renders directly from Minecraft's framebuffer, extracts structured UI telemetry, runs automated visual/text linters, diffs against golden baselines, and produces showcase-ready marketing cards and orbital WebP/GIF/MP4 turntables.
 
 ---
 
-## Showcase Gallery (Real-World Plugins Verified on Paper 26.3)
+## Showcase Gallery (Real-World Mods & Plugins Verified on Minecraft 26.3)
 
 All images below were captured automatically by Spyglass against real release JARs—with zero manual gameplay, zero OS cursor hijacking, and zero manual cropping.
 
-### 1. [Arcanum v1.12.5](https://github.com/Skullmc1/Arcanum) — Codex GUIs, Live HUD, Particle Trails & `/hat`
+### 1. Fabric 26.3 & NeoForge 26.3 Mods — [Waystones](https://modrinth.com/mod/waystones) + [Jade](https://modrinth.com/mod/jade) + [Xaero's Minimap](https://modrinth.com/mod/xaeros-minimap)
+
+Spyglass boots full singleplayer mod sessions (`loader: fabric` and `loader: neoforge`) with automated flat test worlds, integrated-server `console` commands, HUD/overlay verification, detached freecam framing, and orbital recordings:
+
+| Fabric 26.3 — Live HUD (Jade + Xaero's Minimap + Waystones) | Fabric 26.3 — Detached Freecam Hero (`build_studio: pedestal`) |
+| :---: | :---: |
+| ![Fabric 26.3 Mods HUD](docs/showcase/fabric-mods-hud.png) | ![Fabric 26.3 Mods Hero](docs/showcase/fabric-mods-hero.png) |
+
+| NeoForge 26.3 — Live HUD (Jade `Deepslate Waystone` + Xaero's Minimap) | NeoForge 26.3 — Detached Freecam Hero (`build_studio: plaza`) |
+| :---: | :---: |
+| ![NeoForge 26.3 Mods HUD](docs/showcase/neoforge-mods-hud.png) | ![NeoForge 26.3 Mods Hero](docs/showcase/neoforge-mods-hero.png) |
+
+**Automated 20-Frame NeoForge 26.3 Orbital Turntable (`record_orbit` -> WebP):**
+
+![NeoForge Waystones Orbit](docs/showcase/neoforge-mods-orbit.webp)
+
+---
+
+### 2. [Arcanum v1.12.5](https://github.com/Skullmc1/Arcanum) (Paper 26.3) — Codex GUIs, Live HUD, Particle Trails & `/hat`
 
 | GUI Marketing Card (`showcaseCard`) | Detached Freecam Hero Shot (`/hat` Beacon + Particle Trail) |
 | :---: | :---: |
@@ -26,7 +44,7 @@ All images below were captured automatically by Spyglass against real release JA
 
 ---
 
-### 2. [AuraSkills 2.4.0](https://modrinth.com/plugin/auraskills) — Wide RPG Tooltips, Slot Discovery & Live Level-Up HUD
+### 3. [AuraSkills 2.4.0](https://modrinth.com/plugin/auraskills) (Paper 26.3) — Wide RPG Tooltips, Slot Discovery & Live Level-Up HUD
 
 | Unclipped Wide Tooltip Contact Sheet (`hoverSlots`) | Pixel-Aligned `slot_indices` Debug Overlay (`Fighting Levels`) |
 | :---: | :---: |
@@ -36,7 +54,7 @@ All images below were captured automatically by Spyglass against real release JA
 
 ---
 
-### 3. [FancyHolograms 3.0](https://modrinth.com/plugin/fancyholograms) & [PlayerKits 2](https://modrinth.com/plugin/playerkits-2) — 3D Display Entities & Right-Click Preview Cards
+### 4. [FancyHolograms 3.0](https://modrinth.com/plugin/fancyholograms) & [PlayerKits 2](https://modrinth.com/plugin/playerkits-2) (Paper 26.3) — 3D Display Entities & Right-Click Preview Cards
 
 | FancyHolograms 3.0 — Auto-Framed Freecam Hero (`48°` FOV, `hideHud`) | PlayerKits 2 — Right-Click `Kit Preview` Marketing Card |
 | :---: | :---: |
@@ -44,7 +62,7 @@ All images below were captured automatically by Spyglass against real release JA
 
 ---
 
-### 4. Automated Visual Regression Diffing (`spyglass diff` / `baseline`)
+### 5. Automated Visual Regression Diffing (`spyglass diff` / `baseline`)
 
 When a capture drifts from its golden baseline, Spyglass generates a 3-panel **Baseline | Actual | Diff Heatmap** highlighting changed pixels in magenta so agents and developers can pinpoint regressions in seconds:
 
@@ -57,18 +75,19 @@ When a capture drifts from its golden baseline, Spyglass generates a 3-panel **B
 ```mermaid
 flowchart LR
     Agent["AI Agent (MCP / CLI)"] --> Host["Spyglass Host (TypeScript)"]
-    Host -->|"Fill v3 API / stdin / logs"| Paper["Local Paper 26.3 Server"]
-    Host -->|"Localhost WebSocket RPC"| Lens["Warm MC 26.3 Fabric Client + Spyglass Lens"]
-    Lens <-->|"Offline MC Protocol (127.0.0.1)"| Paper
+    Host -->|"Paper mode: Fill v3 / stdin / logs"| Paper["Local Paper 26.3 Server"]
+    Host -->|"Localhost WebSocket RPC"| Lens["MC 26.3 Client + Spyglass Lens (Fabric or NeoForge)"]
+    Lens <-->|"Paper mode: Offline 127.0.0.1 / Mod mode: Integrated Server"| Paper
     Lens -->|"Direct FBO PNG + Structured Telemetry"| Host
     Host -->|"sharp / ffmpeg"| Media["Crops, Tooltips, Overlays, Diffs, Cards, WebP/GIF/MP4"]
 ```
 
-1. **Self-Managed Local Runtime (`~/.spyglass/`):** Automatically detects Java 25+ and caches Minecraft **26.3** (client JAR, 74 libraries, 5,149 assets with fast verified-stamp skipping), **Fabric Loader 0.20.1 + Fabric API**, **Paper 26.3**, and optional **Sodium + Iris 26.3** for showcase profiles—without ever touching your real `.minecraft` directory or requiring Microsoft login (`online-mode=false`).
-2. **In-Game Harness (`mods/lens`):** A lightweight Java 25 Fabric 26.3 mod running inside the warm client. Exposes a localhost-only WebSocket RPC bridge supporting:
+1. **Self-Managed Local Runtime (`~/.spyglass/`):** Automatically detects Java 25+ and caches Minecraft **26.3** (client JAR, 74 libraries, 5,149 assets with fast verified-stamp skipping), **Fabric Loader 0.20.1 + Fabric API**, **NeoForge 26.3** (via headless installer), **Paper 26.3**, and optional **Sodium + Iris 26.3** (Fabric or NeoForge) for showcase profiles—without ever touching your real `.minecraft` directory or requiring Microsoft login.
+2. **Dual-Loader In-Game Harness (`mods/lens` + `mods/lens-neoforge`):** Lightweight Java 25 Fabric 26.3 and NeoForge 26.3 mods sharing a single loader-agnostic RPC core and Mixin suite. Exposes a localhost-only WebSocket RPC bridge supporting:
    - **Direct Framebuffer Capture:** Grabs PNGs straight from `GameRenderer.mainRenderTarget()` with automatic vanilla toast suppression and frame-synced settle ticks.
+   - **Singleplayer Mod Worlds (`open_singleplayer` + `server_command`):** Automatically creates/resets clean classic superflat (`WorldPresets.FLAT`) or normal singleplayer worlds for Fabric & NeoForge mods and runs integrated-server commands (`build_studio`, `setblock`, `give`, `tp`, `time set`).
    - **Virtual Cursor Hover (`hover_slot`):** Injects virtual GUI coordinates into `MouseHandler` so Minecraft renders real multi-line item tooltips on any slot without moving your real OS mouse.
-   - **Full Input Automation:** `send_command`, `click_slot` (`left`, `right`, `shift_left`, `shift_right`, `middle`, `drop`), `use_item` (right-click held custom items like Codex books or wands), `close_screen`, `clear_chat`.
+   - **Full Input Automation:** `send_command`, `click_slot` (`left`, `right`, `shift_left`, `shift_right`, `middle`, `drop`), `use_item` (right-click held custom items like Codex books, warp stones, or wands), `close_screen`, `clear_chat`.
    - **Detached Freecam & Telephoto FOV:** Overrides `Camera.alignWithEntity` and `Camera.calculateFov` plus `GameRenderer.renderItemInHand` for unobstructed showcase photography and smooth orbital camera splines.
    - **"Minecraft DevTools" State Dump:** Extracts open container slots, `DataComponents.LORE`, `ITEM_MODEL`, `CUSTOM_MODEL_DATA`, pixel bounds, active bossbars, scoreboards, Titles/Subtitles, ActionBars, chat history, and nearby `Display`/`ArmorStand` entities.
 3. **Imaging, Linters & Showcase Studio (`@spyglass/imaging` + `@spyglass/mcp`):**
@@ -95,20 +114,23 @@ pnpm install
 pnpm build
 pnpm test
 
-# 2. Check your environment and pre-download MC 26.3, Fabric, and Paper 26.3 into ~/.spyglass/
+# 2. Check your environment and pre-download MC 26.3, Fabric, NeoForge, and Paper 26.3 into ~/.spyglass/
 pnpm spyglass doctor --provision
 
-# 3. Build the in-game Fabric 26.3 Lens mod (and optional demo plugin fixture)
+# 3. Build the in-game Fabric & NeoForge 26.3 Lens mods (and optional Paper demo fixture)
 ./mods/lens/gradlew -p mods/lens build
+./mods/lens-neoforge/gradlew -p mods/lens-neoforge build
 ./fixtures/demo-plugin/gradlew -p fixtures/demo-plugin build
 
-# 4. Run the built-in verification & showcase suites
+# 4. Run the built-in Paper, Fabric, and NeoForge verification suites
 pnpm spyglass run fixtures/demo-plugin/spyglass.yaml --update-baselines
 pnpm spyglass run fixtures/demo-plugin/spyglass.yaml
 pnpm spyglass run fixtures/demo-plugin/showcase.yaml
+pnpm spyglass smoke-fabric
+pnpm spyglass smoke-neoforge
 ```
 
-> On Windows PowerShell, use `.\mods\lens\gradlew.bat -p mods/lens build` and `.\fixtures\demo-plugin\gradlew.bat -p fixtures/demo-plugin build`.
+> On Windows PowerShell, use `.\mods\lens\gradlew.bat -p mods/lens build`, `.\mods\lens-neoforge\gradlew.bat -p mods/lens-neoforge build`, and `.\fixtures\demo-plugin\gradlew.bat -p fixtures/demo-plugin build`.
 
 ---
 
@@ -116,22 +138,25 @@ pnpm spyglass run fixtures/demo-plugin/showcase.yaml
 
 | Command | Description |
 | :--- | :--- |
-| `spyglass doctor [--mc 26.3] [--provision]` | Verify local Java 25+, Node, cache state, and optionally download MC 26.3 / Fabric / Paper |
-| `spyglass init [--out spyglass.yaml]` | Scaffold a starter `spyglass.yaml` shotfile (auto-detects Gradle/Maven plugin JARs) |
+| `spyglass doctor [--mc 26.3] [--provision] [--loader paper\|fabric\|neoforge\|all]` | Verify local Java 25+, Node, cache state, and optionally download MC 26.3 / Fabric / NeoForge / Paper |
+| `spyglass init [--loader paper\|fabric\|neoforge] [--out spyglass.yaml]` | Scaffold a starter `spyglass.yaml` shotfile (auto-detects Paper/Fabric/NeoForge & built JARs) |
 | `spyglass run <shotfile.yaml> [--update-baselines] [--scene a,b]` | Execute declarative scenes, linters, overlays, cards, clips, and golden baseline diffs |
-| `spyglass watch <shotfile.yaml>` | Keep the warm MC 26.3 client alive and auto-redeploy Paper whenever your plugin JAR rebuilds |
+| `spyglass watch <shotfile.yaml>` | Keep session alive and re-run whenever your plugin or mod JAR rebuilds |
 | `spyglass diff <base.png> <actual.png> [--out diff.png] [--max 0.5]` | Compare two screenshots and emit a 3-panel diff heatmap |
 | `spyglass mcp` | Start the Spyglass stdio MCP server for AI coding agents |
-| `spyglass smoke` / `spyglass smoke-m1` | Run built-in end-to-end smoke checks against `fixtures/demo-plugin` |
+| `spyglass smoke` / `smoke-m1` / `smoke-fabric` / `smoke-neoforge` | Run built-in end-to-end smoke checks across Paper, Fabric, and NeoForge 26.3 |
 
 ---
 
 ## Declarative Shotfile (`spyglass.yaml`)
 
-Commit repeatable visual verification and showcase specs directly inside your plugin repository:
+Commit repeatable visual verification and showcase specs directly inside your Paper plugin, Fabric mod, or NeoForge mod repository.
+
+### Paper 26.3 Plugin Example (`loader: paper`, default)
 
 ```yaml
 mcVersion: "26.3"
+loader: paper               # "paper" (default), "fabric", or "neoforge"
 profile: "showcase"         # "verify" (fast vanilla) or "showcase"
 shaders: false              # set true to auto-provision Sodium + Iris 26.3
 plugin: "build/libs/MyPlugin-1.0.0.jar"
@@ -183,6 +208,44 @@ scenes:
         maxDiffPercent: 1.0
 ```
 
+### Fabric / NeoForge 26.3 Mod Example (`loader: fabric` or `loader: neoforge`)
+
+```yaml
+mcVersion: "26.3"
+loader: neoforge            # or "fabric" (Fabric API is mounted automatically)
+mod: "build/libs/my-mod-26.3.jar"
+mods:                       # optional dependency mod JARs
+  - "libs/my-library-mod.jar"
+worldType: flat             # "flat" (classic superflat at Y=-60) or "normal"
+resetWorld: true
+
+scenes:
+  - name: custom_block_showcase
+    actions:
+      - type: console
+        command: "time set noon"
+      - type: build_studio
+        preset: plaza
+        center: { x: 0, y: -60, z: 3 }
+      - type: console
+        command: "setblock 0 -60 3 mymod:arcane_altar"
+      - type: clear_chat
+      - type: frame_box
+        min: { x: -3, y: -60, z: 0 }
+        max: { x: 3, y: -57, z: 6 }
+        angle: three_quarter
+        fov: 46
+      - type: capture
+        name: altar_hero
+        region: full
+        hideHud: true
+        hideHand: true
+      - type: reset_camera
+    assert:
+      noServerErrors: true
+      noMissingTextures: true
+```
+
 ---
 
 ## AI Agent & MCP Integration
@@ -218,13 +281,14 @@ Add Spyglass to your MCP client config (Antigravity, Claude Code, Cursor, Codex,
 Spyglass/
 ├── packages/
 │   ├── protocol/          # Shared Zod schemas for Lens WebSocket JSON-RPC & ClientState
-│   ├── runtime/           # Self-managed ~/.spyglass/ cache (Java 25, MC 26.3, Fabric, Sodium/Iris, Paper)
+│   ├── runtime/           # Self-managed ~/.spyglass/ cache (Java 25, MC 26.3, Fabric, NeoForge, Sodium/Iris, Paper)
 │   ├── server/            # Ephemeral local Paper 26.3 process manager & log/error parser
 │   ├── imaging/           # sharp crops, tooltip sheets, slot overlays, linters, diffs, framing, cards, ffmpeg
-│   ├── mcp/               # Persistent warm SpyglassSessionManager, YAML shotfile runner & stdio MCP server
+│   ├── mcp/               # Persistent SpyglassSessionManager (Paper/Fabric/NeoForge), YAML runner & stdio MCP server
 │   └── cli/               # `spyglass` CLI entry point
 ├── mods/
-│   └── lens/              # Java 25 Fabric 26.3 in-game harness mod (FBO capture, virtual hover, freecam, telemetry)
+│   ├── lens/              # Java 25 Fabric 26.3 Lens mod + shared loader-agnostic RPC core & Mixins
+│   └── lens-neoforge/     # Java 25 NeoForge 26.3 Lens mod (shares core & Mixins from mods/lens)
 ├── fixtures/
 │   └── demo-plugin/       # Sample Paper 26.3 plugin + spyglass.yaml & showcase.yaml test suites
 ├── docs/

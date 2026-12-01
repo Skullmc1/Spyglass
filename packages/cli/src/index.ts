@@ -5,6 +5,7 @@ import path from "node:path";
 import { diffImages } from "@spyglass/imaging";
 import {
   loadShotfile,
+  resolveDefaultLensJar,
   runShotfile,
   runStdioMcpServer,
   SceneRunResult,
@@ -14,7 +15,9 @@ import {
   DEFAULT_MC_VERSION,
   ManagedMinecraftClient,
   provisionAll,
+  provisionForLoader,
   runDoctor,
+  SpyglassLoader,
 } from "@spyglass/runtime";
 import { ManagedPaperServer } from "@spyglass/server";
 
@@ -65,41 +68,57 @@ function printSceneSummary(scene: SceneRunResult): void {
 async function cmdDoctor(args: string[]): Promise<void> {
   const mcVersion = parseFlag(args, "--mc") ?? DEFAULT_MC_VERSION;
   const shouldProvision = args.includes("--provision");
+  const loaderFlag = parseFlag(args, "--loader") ?? "all";
 
   if (shouldProvision) {
-    console.log(`Provisioning Spyglass runtime for Minecraft ${mcVersion}...`);
+    console.log(`Provisioning Spyglass runtime for Minecraft ${mcVersion} (loader=${loaderFlag})...`);
+    const onProgress = (p: { stage: string; completed: number; total: number }) => {
+      if (p.stage === "assets" || p.stage === "libraries") {
+        process.stdout.write(`\r  [${p.stage}] ${p.completed}/${p.total}   `);
+        if (p.completed === p.total) process.stdout.write("\n");
+      } else if (p.completed === p.total) {
+        console.log(`  [${p.stage}] ready`);
+      }
+    };
+
+    if (loaderFlag === "paper" || loaderFlag === "fabric" || loaderFlag === "neoforge") {
+      const res = await provisionForLoader(loaderFlag, { mcVersion, onProgress });
+      console.log(`Provisioned (${loaderFlag}):`);
+      console.log(`  Java:       ${res.java.rawVersion} (${res.java.executable})`);
+      console.log(`  Minecraft:  ${res.minecraft.version}`);
+      if (res.fabric) console.log(`  Fabric:     loader ${res.fabric.loaderVersion}, api ${res.fabric.fabricApiVersion}`);
+      if (res.neoforge) console.log(`  NeoForge:   ${res.neoforge.neoForgeVersion}`);
+      if (res.paper) console.log(`  Paper:      ${res.paper.mcVersion} build #${res.paper.build}`);
+      return;
+    }
+
     const res = await provisionAll({
       mcVersion,
-      onProgress: (p) => {
-        if (p.stage === "assets" || p.stage === "libraries") {
-          process.stdout.write(`\r  [${p.stage}] ${p.completed}/${p.total}   `);
-          if (p.completed === p.total) process.stdout.write("\n");
-        } else if (p.completed === p.total) {
-          console.log(`  [${p.stage}] ready`);
-        }
-      },
+      includeNeoForge: loaderFlag === "all",
+      onProgress,
     });
     console.log(
-      `Provisioned:\n  Java:       ${res.java.rawVersion} (${res.java.executable})\n  Minecraft:  ${res.minecraft.version}\n  Fabric:     loader ${res.fabric.loaderVersion}, api ${res.fabric.fabricApiVersion}\n  Paper:      ${res.paper.mcVersion} build #${res.paper.build}`,
+      `Provisioned:\n  Java:       ${res.java.rawVersion} (${res.java.executable})\n  Minecraft:  ${res.minecraft.version}\n  Fabric:     loader ${res.fabric.loaderVersion}, api ${res.fabric.fabricApiVersion}${res.neoforge ? `\n  NeoForge:   ${res.neoforge.neoForgeVersion}` : ""}\n  Paper:      ${res.paper.mcVersion} build #${res.paper.build}`,
     );
     return;
   }
 
   const report = await runDoctor({ mcVersion });
   console.log(`Spyglass Doctor (MC ${report.mcVersion})`);
-  console.log(`  OS:           ${report.platform}/${report.arch}`);
-  console.log(`  Node:         ${report.nodeVersion}`);
-  console.log(`  Cache Root:   ${report.cacheRoot}`);
+  console.log(`  OS:              ${report.platform}/${report.arch}`);
+  console.log(`  Node:            ${report.nodeVersion}`);
+  console.log(`  Cache Root:      ${report.cacheRoot}`);
   console.log(
-    `  Java 25+:     ${
+    `  Java 25+:        ${
       report.java
         ? `OK (${report.java.rawVersion} via ${report.java.source}: ${report.java.executable})`
         : "MISSING"
     }`,
   );
-  console.log(`  Cached MC:    ${report.cached.minecraftClientJar ? "yes" : "no"}`);
-  console.log(`  Cached API:   ${report.cached.fabricApi ? "yes" : "no"}`);
-  console.log(`  Cached Paper: ${report.cached.paperServerJar ? "yes" : "no"}`);
+  console.log(`  Cached MC:       ${report.cached.minecraftClientJar ? "yes" : "no"}`);
+  console.log(`  Cached Fabric:   ${report.cached.fabricApi ? "yes" : "no"}`);
+  console.log(`  Cached NeoForge: ${report.cached.neoforge ? "yes" : "no"}`);
+  console.log(`  Cached Paper:    ${report.cached.paperServerJar ? "yes" : "no"}`);
 
   if (report.issues.length > 0) {
     console.error("\nIssues:");
@@ -108,10 +127,21 @@ async function cmdDoctor(args: string[]): Promise<void> {
   } else if (
     !report.cached.minecraftClientJar ||
     !report.cached.fabricApi ||
+    !report.cached.neoforge ||
     !report.cached.paperServerJar
   ) {
-    console.log("\nTip: run `spyglass doctor --provision` to pre-download MC 26.3, Fabric, and Paper.");
+    console.log("\nTip: run `spyglass doctor --provision` to pre-download MC 26.3, Fabric, NeoForge, and Paper.");
   }
+}
+
+function detectProjectLoader(cwd: string): SpyglassLoader {
+  if (fs.existsSync(path.join(cwd, "src/main/resources/META-INF/neoforge.mods.toml"))) {
+    return "neoforge";
+  }
+  if (fs.existsSync(path.join(cwd, "src/main/resources/fabric.mod.json"))) {
+    return "fabric";
+  }
+  return "paper";
 }
 
 async function cmdInit(args: string[]): Promise<void> {
@@ -121,22 +151,38 @@ async function cmdInit(args: string[]): Promise<void> {
     throw new Error(`${target} already exists. Pass --force to overwrite.`);
   }
 
-  // Try to detect a Gradle/Maven plugin JAR automatically
-  let detectedPlugin = "build/libs/my-plugin-1.0.0.jar";
+  const loaderArg = parseFlag(args, "--loader");
+  const loader: SpyglassLoader =
+    loaderArg === "paper" || loaderArg === "fabric" || loaderArg === "neoforge"
+      ? loaderArg
+      : detectProjectLoader(cwd);
+
+  // Try to detect a Gradle/Maven artifact JAR automatically
+  let detectedJar =
+    loader === "paper" ? "build/libs/my-plugin-1.0.0.jar" : `build/libs/my-${loader}-mod-1.0.0.jar`;
   for (const dir of ["build/libs", "target"]) {
     const absDir = path.join(cwd, dir);
     if (!fs.existsSync(absDir)) continue;
     const jar = fs
       .readdirSync(absDir)
-      .find((f) => f.endsWith(".jar") && !f.endsWith("-sources.jar") && !f.endsWith("-javadoc.jar"));
+      .find(
+        (f) =>
+          f.endsWith(".jar") &&
+          !f.endsWith("-sources.jar") &&
+          !f.endsWith("-javadoc.jar") &&
+          !f.endsWith("-dev.jar"),
+      );
     if (jar) {
-      detectedPlugin = `${dir}/${jar}`;
+      detectedJar = `${dir}/${jar}`;
       break;
     }
   }
 
-  const template = `mcVersion: "26.3"
-plugin: "${detectedPlugin}"
+  const template =
+    loader === "paper"
+      ? `mcVersion: "26.3"
+loader: paper
+plugin: "${detectedJar}"
 outputDir: ".spyglass/output"
 baselinesDir: ".spyglass/baselines"
 
@@ -153,6 +199,7 @@ scenes:
       - type: capture
         name: menu_gui
         region: gui
+        padding: 0
         overlay: slot_indices
       - type: capture
         name: menu_tooltips
@@ -165,11 +212,49 @@ scenes:
       noMissingTextures: true
       baseline:
         maxDiffPercent: 1.0
+`
+      : `mcVersion: "26.3"
+loader: ${loader}
+mod: "${detectedJar}"
+worldType: flat
+resetWorld: true
+outputDir: ".spyglass/output"
+baselinesDir: ".spyglass/baselines"
+
+scenes:
+  - name: mod_showcase
+    actions:
+      - type: console
+        command: "time set noon"
+      - type: console
+        command: "weather clear"
+      - type: build_studio
+        preset: pedestal
+        center: { x: 0, y: -60, z: 3 }
+      - type: clear_chat
+      - type: wait
+        ms: 500
+      - type: frame_box
+        min: { x: -3, y: -60, z: 0 }
+        max: { x: 3, y: -57, z: 6 }
+        angle: three_quarter
+        fov: 48
+      - type: capture
+        name: hero_pedestal
+        region: full
+        hideHud: true
+        hideHand: true
+      - type: reset_camera
+    assert:
+      noServerErrors: true
+      noMissingTextures: true
+      baseline:
+        maxDiffPercent: 1.0
 `;
 
   await fsp.mkdir(path.dirname(target), { recursive: true });
   await fsp.writeFile(target, template, "utf8");
-  console.log(`Created Spyglass shotfile -> ${target}`);
+  console.log(`Created Spyglass ${loader} shotfile -> ${target}`);
   console.log(`Run it with: spyglass run ${path.relative(cwd, target)}`);
 }
 
@@ -203,7 +288,12 @@ async function cmdWatch(args: string[]): Promise<void> {
   const positional = args.find((a) => !a.startsWith("-")) ?? "spyglass.yaml";
   const shotfilePath = path.resolve(cwd, positional);
   const { config, baseDir } = await loadShotfile(shotfilePath);
-  const pluginPath = path.resolve(baseDir, config.plugin);
+  const artifactRel =
+    config.loader === "paper" ? config.plugin : (config.mod ?? config.mods[0]);
+  if (!artifactRel) {
+    throw new Error("watch requires a primary plugin or mod JAR path in the shotfile.");
+  }
+  const artifactPath = path.resolve(baseDir, artifactRel);
   const lensFlag = parseFlag(args, "--lens");
 
   const manager = new SpyglassSessionManager();
@@ -218,7 +308,9 @@ async function cmdWatch(args: string[]): Promise<void> {
     }
     running = true;
     try {
-      console.log(`\n[watch] ${redeploy ? "Plugin rebuilt — redeploying & re-running" : "Starting initial run"}...`);
+      console.log(
+        `\n[watch] ${redeploy ? `${config.loader === "paper" ? "Plugin" : "Mod"} rebuilt — redeploying & re-running` : "Starting initial run"}...`,
+      );
       const res = await runShotfile(shotfilePath, {
         manager,
         redeploy,
@@ -226,7 +318,7 @@ async function cmdWatch(args: string[]): Promise<void> {
         lensModJar: lensFlag ? path.resolve(cwd, lensFlag) : undefined,
         onSceneComplete: printSceneSummary,
       });
-      console.log(`[watch] ${res.passed ? "ALL PASSED" : "FAILURES DETECTED"} — watching ${pluginPath} (Ctrl+C to stop)`);
+      console.log(`[watch] ${res.passed ? "ALL PASSED" : "FAILURES DETECTED"} — watching ${artifactPath} (Ctrl+C to stop)`);
     } catch (err) {
       console.error(`[watch] Error: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -240,8 +332,8 @@ async function cmdWatch(args: string[]): Promise<void> {
 
   await execute(false);
 
-  const watchDir = path.dirname(pluginPath);
-  const targetFile = path.basename(pluginPath);
+  const watchDir = path.dirname(artifactPath);
+  const targetFile = path.basename(artifactPath);
   const watcher = fs.watch(watchDir, (_ev, filename) => {
     if (filename && filename.toString() !== targetFile) return;
     if (debounceTimer) clearTimeout(debounceTimer);
@@ -294,10 +386,8 @@ async function cmdDiff(args: string[]): Promise<void> {
 async function cmdSmoke(args: string[]): Promise<void> {
   const cwd = getCallerCwd();
   const mcVersion = parseFlag(args, "--mc") ?? DEFAULT_MC_VERSION;
-  const lensJar = path.resolve(
-    cwd,
-    parseFlag(args, "--lens") ?? "mods/lens/build/libs/spyglass-lens-0.1.0.jar",
-  );
+  const lensFlag = parseFlag(args, "--lens");
+  const lensJar = lensFlag ? path.resolve(cwd, lensFlag) : resolveDefaultLensJar("fabric");
   const pluginJar = path.resolve(
     cwd,
     parseFlag(args, "--plugin") ?? "fixtures/demo-plugin/build/libs/spyglass-demo-plugin-0.1.0.jar",
@@ -349,10 +439,8 @@ async function cmdSmoke(args: string[]): Promise<void> {
 async function cmdSmokeM1(args: string[]): Promise<void> {
   const cwd = getCallerCwd();
   const mcVersion = parseFlag(args, "--mc") ?? DEFAULT_MC_VERSION;
-  const lensJar = path.resolve(
-    cwd,
-    parseFlag(args, "--lens") ?? "mods/lens/build/libs/spyglass-lens-0.1.0.jar",
-  );
+  const lensFlag = parseFlag(args, "--lens");
+  const lensJar = lensFlag ? path.resolve(cwd, lensFlag) : resolveDefaultLensJar("fabric");
   const pluginJar = path.resolve(
     cwd,
     parseFlag(args, "--plugin") ?? "fixtures/demo-plugin/build/libs/spyglass-demo-plugin-0.1.0.jar",
@@ -396,6 +484,55 @@ async function cmdSmokeM1(args: string[]): Promise<void> {
   }
 }
 
+async function cmdSmokeMod(loader: "fabric" | "neoforge", args: string[]): Promise<void> {
+  const cwd = getCallerCwd();
+  const mcVersion = parseFlag(args, "--mc") ?? DEFAULT_MC_VERSION;
+  const lensFlag = parseFlag(args, "--lens");
+  const modFlag = parseFlag(args, "--mod");
+  const outDir = path.resolve(cwd, parseFlag(args, "--out") ?? `.spyglass/smoke-${loader}`);
+
+  const manager = new SpyglassSessionManager();
+  try {
+    const startRes = await manager.start({
+      loader,
+      modJars: modFlag ? [path.resolve(cwd, modFlag)] : [],
+      mcVersion,
+      lensModJar: lensFlag ? path.resolve(cwd, lensFlag) : undefined,
+      resetWorld: true,
+      worldType: "flat",
+      instanceName: `smoke-${loader}`,
+    });
+    const batch = await manager.runActions(
+      [
+        { type: "console", command: "time set noon" },
+        { type: "console", command: "weather clear" },
+        { type: "build_studio", preset: "pedestal", center: { x: 0, y: -60, z: 3 } },
+        { type: "console", command: "setblock 0 -59 3 beacon" },
+        { type: "clear_chat" },
+        { type: "wait", ms: 600 },
+        {
+          type: "frame_box",
+          min: { x: -3, y: -60, z: 0 },
+          max: { x: 3, y: -57, z: 6 },
+          angle: "three_quarter",
+          fov: 48,
+        },
+        { type: "capture", name: `${loader}_studio_hero`, region: "full", hideHud: true, hideHand: true },
+        { type: "reset_camera" },
+      ],
+      { outputDir: outDir },
+    );
+    console.log(
+      `${loader} smoke test PASSED (world=${startRes.worldName}, startup=${startRes.startupSeconds}s, captures=${batch.captures.length}, errors=${batch.serverErrors.length}, lint=${batch.lintFindings.length})`,
+    );
+    for (const c of batch.captures) {
+      console.log(`  capture -> ${c.path}`);
+    }
+  } finally {
+    await manager.stop();
+  }
+}
+
 async function main(): Promise<void> {
   const [cmd, ...args] = process.argv.slice(2);
   switch (cmd) {
@@ -420,6 +557,12 @@ async function main(): Promise<void> {
     case "smoke-m1":
       await cmdSmokeM1(args);
       break;
+    case "smoke-fabric":
+      await cmdSmokeMod("fabric", args);
+      break;
+    case "smoke-neoforge":
+      await cmdSmokeMod("neoforge", args);
+      break;
     case "mcp":
       await runStdioMcpServer();
       break;
@@ -430,13 +573,16 @@ async function main(): Promise<void> {
       console.log(`spyglass <command>
 
 Commands:
-  doctor   [--mc 26.3] [--provision]             Check toolchain & provision MC 26.3 / Fabric / Paper
-  init     [--out spyglass.yaml] [--force]       Scaffold a starter spyglass.yaml shotfile
+  doctor   [--mc 26.3] [--provision] [--loader paper|fabric|neoforge|all]
+                                                 Check toolchain & provision MC 26.3 / Fabric / NeoForge / Paper
+  init     [--loader paper|fabric|neoforge] [--out spyglass.yaml] [--force]
+                                                 Scaffold a starter spyglass.yaml shotfile
   run      <shotfile.yaml> [--update-baselines]  Run declarative scenes, linters, and visual diffs
-  watch    <shotfile.yaml>                       Keep warm client alive and re-run on plugin rebuild
+  watch    <shotfile.yaml>                       Keep session alive and re-run on plugin/mod rebuild
   diff     <base.png> <actual.png> [--out p.png] Compare two screenshots and emit a diff heatmap
   mcp                                            Start Spyglass MCP server over stdio
-  smoke / smoke-m1                               Run built-in end-to-end verification tests`);
+  smoke / smoke-m1 / smoke-fabric / smoke-neoforge
+                                                 Run built-in end-to-end verification tests`);
       break;
     default:
       console.error(`Unknown command: ${cmd}`);

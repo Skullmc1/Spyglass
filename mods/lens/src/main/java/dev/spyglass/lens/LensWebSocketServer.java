@@ -23,12 +23,12 @@ public final class LensWebSocketServer extends WebSocketServer {
 
     @Override
     public void onOpen(WebSocket conn, ClientHandshake handshake) {
-        SpyglassLensMod.LOGGER.info("Host connected to Spyglass Lens RPC from {}", conn.getRemoteSocketAddress());
+        LensBootstrap.LOGGER.info("Host connected to Spyglass Lens RPC from {}", conn.getRemoteSocketAddress());
     }
 
     @Override
     public void onClose(WebSocket conn, int code, String reason, boolean remote) {
-        SpyglassLensMod.LOGGER.info("Host disconnected from Spyglass Lens RPC (code={})", code);
+        LensBootstrap.LOGGER.info("Host disconnected from Spyglass Lens RPC (code={})", code);
     }
 
     @Override
@@ -67,12 +67,12 @@ public final class LensWebSocketServer extends WebSocketServer {
 
     @Override
     public void onError(WebSocket conn, Exception ex) {
-        SpyglassLensMod.LOGGER.error("Spyglass Lens WebSocket error", ex);
+        LensBootstrap.LOGGER.error("Spyglass Lens WebSocket error", ex);
     }
 
     @Override
     public void onStart() {
-        SpyglassLensMod.LOGGER.info("Spyglass Lens WebSocket server started on port {}", getPort());
+        LensBootstrap.LOGGER.info("Spyglass Lens WebSocket server started on port {}", getPort());
     }
 
     public void broadcastEvent(String eventName, JsonObject payload) {

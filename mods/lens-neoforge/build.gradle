@@ -1,0 +1,74 @@
+plugins {
+    id 'java'
+    id 'net.neoforged.moddev' version '2.0.149'
+}
+
+group = 'dev.spyglass'
+version = '0.2.0'
+
+base {
+    archivesName = 'spyglass-lens-neoforge'
+}
+
+repositories {
+    mavenCentral()
+    maven {
+        name = 'NeoForged'
+        url = 'https://maven.neoforged.net/releases'
+    }
+}
+
+neoForge {
+    version = '26.3.0.118'
+}
+
+sourceSets {
+    main {
+        java {
+            srcDir '../lens/src/main/java'
+            exclude '**/SpyglassLensMod.java'
+        }
+        resources {
+            srcDir '../lens/src/main/resources'
+            exclude 'fabric.mod.json'
+        }
+    }
+}
+
+dependencies {
+    implementation 'org.java-websocket:Java-WebSocket:1.6.0'
+    jarJar 'org.java-websocket:Java-WebSocket:1.6.0'
+}
+
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand 'version': project.version
+    }
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(JavaVersion.current().majorVersion as int)
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 25
+}
+
+// Allow building on JDK 25+ (including JDK 26) without forcing a separate JDK 25 toolchain download
+def currentJavaExe = org.gradle.internal.jvm.Jvm.current().javaExecutable
+tasks.configureEach { task ->
+    ['javaExecutable', 'toolsJavaExecutable'].each { propName ->
+        if (task.hasProperty(propName)) {
+            def prop = task.property(propName)
+            if (prop instanceof org.gradle.api.file.RegularFileProperty) {
+                prop.set(currentJavaExe)
+            } else if (prop instanceof org.gradle.api.provider.Property) {
+                prop.set(currentJavaExe.absolutePath)
+            }
+        }
+    }
+}

@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-This repository is **Spyglass** — a local visual verification and showcase studio for AI agents developing **Minecraft 26.3** Paper plugins.
+This repository is **Spyglass** — a local visual verification and showcase studio for AI agents developing **Minecraft 26.3** Paper plugins, Fabric mods, and NeoForge mods.
 
 Read **[AGENTS.md](AGENTS.md)** for the full MCP tool schema reference, recommended visual verification loop, shotfile conventions, and architecture notes.
 
@@ -12,6 +12,7 @@ pnpm install
 pnpm build
 pnpm test
 ./mods/lens/gradlew -p mods/lens build --no-daemon
+./mods/lens-neoforge/gradlew -p mods/lens-neoforge build --no-daemon
 ./fixtures/demo-plugin/gradlew -p fixtures/demo-plugin build --no-daemon
 ```
 
@@ -20,6 +21,8 @@ pnpm test
 pnpm spyglass doctor --provision
 pnpm spyglass run fixtures/demo-plugin/spyglass.yaml
 pnpm spyglass run fixtures/demo-plugin/showcase.yaml
+pnpm spyglass smoke-fabric
+pnpm spyglass smoke-neoforge
 ```
 
 ### Register Spyglass as an MCP Server in Claude Code
@@ -27,8 +30,9 @@ pnpm spyglass run fixtures/demo-plugin/showcase.yaml
 claude mcp add spyglass -- node /absolute/path/to/Spyglass/packages/cli/dist/index.js mcp
 ```
 
-### Rules When Using Spyglass on a Plugin
-- Always reuse the warm client via `spyglass_session(action="deploy")` after plugin rebuilds instead of restarting from scratch.
+### Rules When Using Spyglass on a Plugin or Mod
+- Specify `loader: "paper"` (default), `"fabric"`, or `"neoforge"` in `spyglass_session` / `spyglass.yaml`.
+- For Paper plugins, reuse the warm client via `spyglass_session(action="deploy")` after rebuilds instead of restarting from scratch.
 - Map unfamiliar GUIs first with `region: "gui", padding: 0, overlay: "slot_indices"` instead of guessing slot numbers.
 - Batch related commands, waits, clicks, and `hoverSlots` captures into a single `spyglass_run` call.
 - Call `clear_chat` after `build_studio` or `console` setup commands before capturing chat/HUD screenshots.

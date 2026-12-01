@@ -1,0 +1,28 @@
+modLoader = "javafml"
+loaderVersion = "[1,)"
+license = "MIT"
+
+[[mods]]
+modId = "spyglass_lens"
+version = "${version}"
+displayName = "Spyglass Lens"
+description = '''
+Local-only AI visual verification and showcase harness for Minecraft 26.3 (NeoForge).
+'''
+
+[[mixins]]
+config = "spyglass-lens.mixins.json"
+
+[[dependencies.spyglass_lens]]
+modId = "neoforge"
+type = "required"
+versionRange = "[26.3,)"
+ordering = "NONE"
+side = "CLIENT"
+
+[[dependencies.spyglass_lens]]
+modId = "minecraft"
+type = "required"
+versionRange = "[26.3,26.4)"
+ordering = "NONE"
+side = "CLIENT"

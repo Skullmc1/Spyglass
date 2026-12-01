@@ -6,6 +6,8 @@ import {
   mergeClasspath,
   offlinePlayerUuid,
   parseJavaMajorVersion,
+  parseNeoForgeVersionsFromMetadata,
+  resolveNeoForgeArgs,
 } from "./index.js";
 
 describe("@spyglass/runtime", () => {
@@ -53,5 +55,38 @@ describe("@spyglass/runtime", () => {
   it("evaluates Mojang OS rules", () => {
     expect(evaluateRules(undefined)).toBe(true);
     expect(evaluateRules([{ action: "allow", os: { name: "nonexistent-os" } }])).toBe(false);
+  });
+
+  it("parses NeoForge versions from maven-metadata.xml for MC 26.3 and legacy 1.21.4", () => {
+    const xml = `
+      <metadata><versioning><versions>
+        <version>21.4.120-beta</version>
+        <version>21.4.125</version>
+        <version>26.3.0.100</version>
+        <version>26.3.0.118</version>
+      </versions></versioning></metadata>
+    `;
+    expect(parseNeoForgeVersionsFromMetadata(xml, "26.3")).toEqual(["26.3.0.100", "26.3.0.118"]);
+    expect(parseNeoForgeVersionsFromMetadata(xml, "1.21.4")).toEqual(["21.4.120-beta", "21.4.125"]);
+  });
+
+  it("resolves NeoForge argument templates and optional classpath clientJar omission", () => {
+    const resolved = resolveNeoForgeArgs(
+      [
+        "-DlibraryDirectory=${library_directory}",
+        { rules: [{ action: "allow", os: { name: "nonexistent-os" } }], value: "--skipped" },
+        { value: ["--versionName", "${version_name}"] },
+      ],
+      { library_directory: "/cache/libraries", version_name: "neoforge-26.3.0.118" },
+    );
+    expect(resolved).toEqual([
+      "-DlibraryDirectory=/cache/libraries",
+      "--versionName",
+      "neoforge-26.3.0.118",
+    ]);
+
+    const libDir = path.resolve("/cache/libraries");
+    const nfLib = path.join(libDir, "net", "neoforged", "fml", "10.0.1", "fml-10.0.1.jar");
+    expect(mergeClasspath(libDir, [nfLib], [])).toEqual([nfLib]);
   });
 });
