@@ -36,12 +36,28 @@ export const SlotItemSchema = z.object({
 });
 export type SlotItem = z.infer<typeof SlotItemSchema>;
 
+export const ScreenWidgetSchema = z.object({
+  index: z.number().int().nonnegative(),
+  className: z.string(),
+  label: z.string(),
+  x: z.number().int(),
+  y: z.number().int(),
+  width: z.number().int().nonnegative(),
+  height: z.number().int().nonnegative(),
+  active: z.boolean(),
+  visible: z.boolean(),
+  isEditBox: z.boolean().default(false),
+  value: z.string().optional(),
+});
+export type ScreenWidget = z.infer<typeof ScreenWidgetSchema>;
+
 export const ScreenStateSchema = z.object({
   className: z.string(),
   title: z.string(),
   isContainer: z.boolean(),
   slotCount: z.number().int().nonnegative(),
   slots: z.array(SlotItemSchema),
+  widgets: z.array(ScreenWidgetSchema).optional(),
   bounds: BoundingBox2DSchema.nullable().optional(),
 });
 export type ScreenState = z.infer<typeof ScreenStateSchema>;

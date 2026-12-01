@@ -23,6 +23,7 @@ import {
   provisionForLoader,
   ProvisionLoaderResult,
   provisionShowcaseMods,
+  resolveShaderPack,
   SpyglassLoader,
 } from "@spyglass/runtime";
 import { ManagedPaperServer } from "@spyglass/server";
@@ -73,6 +74,9 @@ export const RunActionSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("hover_slot"),
     slot: z.number().int().nonnegative(),
+    shift: z.boolean().default(false),
+    ctrl: z.boolean().default(false),
+    alt: z.boolean().default(false),
   }),
   z.object({ type: z.literal("clear_hover") }),
   z.object({ type: z.literal("close_screen") }),
@@ -80,6 +84,38 @@ export const RunActionSchema = z.discriminatedUnion("type", [
     type: z.literal("use_item"),
     hand: z.enum(["main", "off"]).default("main"),
     slot: z.number().int().min(0).max(8).optional(),
+  }),
+  z.object({
+    type: z.literal("interact_block"),
+    x: z.number().int(),
+    y: z.number().int(),
+    z: z.number().int(),
+    face: z.enum(["up", "down", "north", "south", "east", "west"]).default("up"),
+    hand: z.enum(["main", "off"]).default("main"),
+    slot: z.number().int().min(0).max(8).optional(),
+  }),
+  z.object({
+    type: z.literal("click_widget"),
+    index: z.number().int().nonnegative().optional(),
+    label: z.string().min(1).optional(),
+    x: z.number().optional(),
+    y: z.number().optional(),
+    button: z.enum(["left", "right", "middle"]).default("left"),
+  }),
+  z.object({
+    type: z.literal("type_text"),
+    text: z.string(),
+    widgetIndex: z.number().int().nonnegative().optional(),
+    widgetLabel: z.string().min(1).optional(),
+    clearFirst: z.boolean().default(false),
+    submit: z.boolean().default(false),
+  }),
+  z.object({
+    type: z.literal("press_key"),
+    key: z.string().min(1),
+    shift: z.boolean().default(false),
+    ctrl: z.boolean().default(false),
+    alt: z.boolean().default(false),
   }),
   z.object({ type: z.literal("clear_chat") }),
   z.object({
@@ -138,6 +174,7 @@ export const RunActionSchema = z.discriminatedUnion("type", [
     hideHud: z.boolean().default(false),
     hideHand: z.boolean().default(false),
     hoverSlots: z.array(z.number().int().nonnegative()).optional(),
+    hoverShift: z.boolean().default(false),
     overlay: z.enum(["none", "slot_indices"]).default("none"),
     checkMissingTextures: z.boolean().default(true),
     showcaseCard: ShowcaseCardConfigSchema.optional(),
@@ -209,6 +246,8 @@ export interface StartSessionOptions {
   instanceName?: string;
   profile?: "verify" | "showcase";
   shaders?: boolean;
+  resourcePacks?: string[];
+  shaderPack?: string;
 }
 
 function findNewestBuiltJar(libsDir: string, prefix: string): string | null {
@@ -315,6 +354,8 @@ export class SpyglassSessionManager {
   private username = "SpyglassCam";
   private profile: "verify" | "showcase" = "verify";
   private shadersEnabled = false;
+  private resourcePacks: string[] = [];
+  private shaderPackSpec?: string;
   private worldName = "spyglass_test";
   private worldType: "flat" | "normal" = "flat";
   private lensModJarOverride?: string;
@@ -364,6 +405,8 @@ export class SpyglassSessionManager {
       rpcConnected: this.client?.rpc.connected ?? false,
       pluginJars: this.pluginJars,
       modJars: this.modJars,
+      resourcePacks: this.resourcePacks,
+      shaderPack: this.shaderPackSpec ?? null,
       serverErrorCount: this.getCapturedErrors().length,
     };
   }
@@ -371,8 +414,9 @@ export class SpyglassSessionManager {
   async start(opts: StartSessionOptions): Promise<SessionLifecycleResult> {
     const loader: SpyglassLoader = opts.loader ?? "paper";
     const mcVersion = opts.mcVersion ?? DEFAULT_MC_VERSION;
-    const profile = opts.profile ?? "verify";
-    const shaders = Boolean(opts.shaders && profile === "showcase");
+    const shaderPackSpec = opts.shaderPack?.trim() || undefined;
+    const profile = shaderPackSpec ? "showcase" : (opts.profile ?? "verify");
+    const shaders = Boolean(shaderPackSpec || (opts.shaders && profile === "showcase"));
     const clientLoader: "fabric" | "neoforge" = loader === "neoforge" ? "neoforge" : "fabric";
     const lensJar = opts.lensModJar
       ? path.resolve(opts.lensModJar)
@@ -380,9 +424,14 @@ export class SpyglassSessionManager {
 
     const resolvedPlugins = (opts.pluginJars ?? []).map((p) => path.resolve(p));
     const resolvedMods = (opts.modJars ?? []).map((m) => path.resolve(m));
-    for (const p of [...resolvedPlugins, ...resolvedMods]) {
+    const resolvedResourcePacks = (opts.resourcePacks ?? []).map((r) => path.resolve(r));
+    for (const p of [...resolvedPlugins, ...resolvedMods, ...resolvedResourcePacks]) {
       await fsp.access(p);
     }
+
+    const sameResourcePacks =
+      this.resourcePacks.length === resolvedResourcePacks.length &&
+      this.resourcePacks.every((p, i) => p === resolvedResourcePacks[i]);
 
     if (
       loader === "paper" &&
@@ -392,6 +441,8 @@ export class SpyglassSessionManager {
       this.mcVersion === mcVersion &&
       this.profile === profile &&
       this.shadersEnabled === shaders &&
+      this.shaderPackSpec === shaderPackSpec &&
+      sameResourcePacks &&
       this.server
     ) {
       return this.deploy({
@@ -406,6 +457,8 @@ export class SpyglassSessionManager {
     this.mcVersion = mcVersion;
     this.pluginJars = resolvedPlugins;
     this.modJars = resolvedMods;
+    this.resourcePacks = resolvedResourcePacks;
+    this.shaderPackSpec = shaderPackSpec;
     this.username = opts.username ?? "SpyglassCam";
     this.profile = profile;
     this.shadersEnabled = shaders;
@@ -422,6 +475,12 @@ export class SpyglassSessionManager {
       if (sm.sodiumJar) showcaseModJars.push(sm.sodiumJar);
       if (sm.irisJar) showcaseModJars.push(sm.irisJar);
       profileWarnings.push(...sm.warnings);
+    }
+
+    let resolvedShaderPackPath: string | undefined;
+    if (shaderPackSpec) {
+      const sp = await resolveShaderPack(this.env.paths, shaderPackSpec, mcVersion);
+      resolvedShaderPackPath = sp.path;
     }
 
     const instancePrefix = opts.instanceName ?? (profile === "showcase" ? "showcase" : "mcp");
@@ -443,6 +502,8 @@ export class SpyglassSessionManager {
         fabric: this.env.fabric!,
         lensModJar: lensJar,
         extraModJars: showcaseModJars,
+        resourcePacks: resolvedResourcePacks,
+        shaderPack: resolvedShaderPackPath,
         username: this.username,
         instanceName: `${instancePrefix}-client`,
       });
@@ -486,6 +547,8 @@ export class SpyglassSessionManager {
       neoforge: this.env.neoforge,
       lensModJar: lensJar,
       extraModJars: [...resolvedMods, ...showcaseModJars],
+      resourcePacks: resolvedResourcePacks,
+      shaderPack: resolvedShaderPackPath,
       username: this.username,
       instanceName: `${instancePrefix}-${clientLoader}`,
     });
@@ -546,6 +609,8 @@ export class SpyglassSessionManager {
         instanceName: this.instanceNameOverride,
         profile: this.profile,
         shaders: this.shadersEnabled,
+        resourcePacks: this.resourcePacks,
+        shaderPack: this.shaderPackSpec,
       });
       return { ...res, status: "reloaded" };
     }
@@ -646,7 +711,12 @@ export class SpyglassSessionManager {
           await client.rpc.call("click_slot", { slot: action.slot, button: action.button });
           break;
         case "hover_slot":
-          await client.rpc.call("hover_slot", { slot: action.slot });
+          await client.rpc.call("hover_slot", {
+            slot: action.slot,
+            shift: action.shift,
+            ctrl: action.ctrl,
+            alt: action.alt,
+          });
           break;
         case "clear_hover":
           await client.rpc.call("clear_hover", {});
@@ -656,6 +726,42 @@ export class SpyglassSessionManager {
           break;
         case "use_item":
           await client.rpc.call("use_item", { hand: action.hand, slot: action.slot });
+          break;
+        case "interact_block":
+          await client.rpc.call("interact_block", {
+            x: action.x,
+            y: action.y,
+            z: action.z,
+            face: action.face,
+            hand: action.hand,
+            slot: action.slot,
+          });
+          break;
+        case "click_widget":
+          await client.rpc.call("click_widget", {
+            index: action.index,
+            label: action.label,
+            x: action.x,
+            y: action.y,
+            button: action.button,
+          });
+          break;
+        case "type_text":
+          await client.rpc.call("type_text", {
+            text: action.text,
+            widgetIndex: action.widgetIndex,
+            widgetLabel: action.widgetLabel,
+            clearFirst: action.clearFirst,
+            submit: action.submit,
+          });
+          break;
+        case "press_key":
+          await client.rpc.call("press_key", {
+            key: action.key,
+            shift: action.shift,
+            ctrl: action.ctrl,
+            alt: action.alt,
+          });
           break;
         case "clear_chat":
           await client.rpc.call("clear_chat", {});
@@ -835,7 +941,7 @@ export class SpyglassSessionManager {
       tiles.push({ label: "Base GUI", image: baseImg });
 
       for (const slot of action.hoverSlots) {
-        const hover = await client.rpc.call("hover_slot", { slot });
+        const hover = await client.rpc.call("hover_slot", { slot, shift: action.hoverShift });
         const shot = await client.rpc.call("capture", {
           hideHud: action.hideHud,
           hideHand: action.hideHand,
@@ -844,7 +950,10 @@ export class SpyglassSessionManager {
         const rawBuf = Buffer.from(shot.base64, "base64");
         // Keep the full viewport width/height for hover tiles so wide or left-flipped tooltips never clip
         const tileBuf: Buffer = rawBuf;
-        const label = hover.itemName ? `Slot ${slot} — ${hover.itemName}` : `Slot ${slot}`;
+        const shiftSuffix = action.hoverShift ? " [Shift]" : "";
+        const label = hover.itemName
+          ? `Slot ${slot}${shiftSuffix} — ${hover.itemName}`
+          : `Slot ${slot}${shiftSuffix}`;
         tiles.push({ label, image: tileBuf });
       }
       await client.rpc.call("clear_hover", {});

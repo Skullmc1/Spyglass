@@ -34,6 +34,8 @@ export const ShotfileSchema = z
     loader: z.enum(["paper", "fabric", "neoforge"]).default("paper"),
     profile: z.enum(["verify", "showcase"]).default("verify"),
     shaders: z.boolean().default(false),
+    shaderPack: z.string().min(1).optional(),
+    resourcePacks: z.array(z.string()).default([]),
     plugin: z.string().min(1).optional(),
     extraPlugins: z.array(z.string()).default([]),
     mod: z.string().min(1).optional(),
@@ -124,6 +126,12 @@ export async function runShotfile(
           ...config.mods.map((m) => path.resolve(baseDir, m)),
         ]
       : [];
+  const resourcePacks = config.resourcePacks.map((rp) => path.resolve(baseDir, rp));
+  const shaderPack = config.shaderPack
+    ? config.shaderPack.startsWith("modrinth:")
+      ? config.shaderPack
+      : path.resolve(baseDir, config.shaderPack)
+    : undefined;
   const outputDir = path.resolve(baseDir, config.outputDir);
   const baselinesDir = path.resolve(baseDir, config.baselinesDir);
 
@@ -139,11 +147,13 @@ export async function runShotfile(
         mcVersion: config.mcVersion,
         profile: config.profile,
         shaders: config.shaders,
+        shaderPack,
+        resourcePacks,
         lensModJar: options?.lensModJar,
         resetWorld: config.resetWorld,
         worldName: config.worldName,
         worldType: config.worldType,
-        instanceName: config.profile === "showcase" ? "showcase-shotfile" : "shotfile",
+        instanceName: config.profile === "showcase" || shaderPack ? "showcase-shotfile" : "shotfile",
       });
     } else if (options?.redeploy) {
       await manager.deploy({ pluginJars, modJars, resetWorld: config.resetWorld });

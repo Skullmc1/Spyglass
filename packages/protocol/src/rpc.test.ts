@@ -34,6 +34,12 @@ describe("@spyglass/protocol", () => {
     expect(LensMethodMap.server_command.params.parse({ command: "time set noon" }).command).toBe(
       "time set noon",
     );
+
+    expect(LensMethodMap.hover_slot.params.parse({ slot: 59, shift: true }).shift).toBe(true);
+    expect(LensMethodMap.interact_block.params.parse({ x: 0, y: -59, z: 3 }).face).toBe("up");
+    expect(LensMethodMap.click_widget.params.parse({ label: "Search" }).button).toBe("left");
+    expect(LensMethodMap.type_text.params.parse({ text: "jungle" }).submit).toBe(false);
+    expect(LensMethodMap.press_key.params.parse({ key: "e" }).shift).toBe(false);
   });
 
   it("validates enriched ClientState with lore, title, actionbar, and nearbyDisplays", () => {

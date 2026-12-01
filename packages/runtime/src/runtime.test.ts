@@ -1,12 +1,14 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  buildIrisProperties,
   evaluateRules,
   mavenCoordToPath,
   mergeClasspath,
   offlinePlayerUuid,
   parseJavaMajorVersion,
   parseNeoForgeVersionsFromMetadata,
+  patchOptionsTxtResourcePacks,
   resolveNeoForgeArgs,
 } from "./index.js";
 
@@ -88,5 +90,17 @@ describe("@spyglass/runtime", () => {
     const libDir = path.resolve("/cache/libraries");
     const nfLib = path.join(libDir, "net", "neoforged", "fml", "10.0.1", "fml-10.0.1.jar");
     expect(mergeClasspath(libDir, [nfLib], [])).toEqual([nfLib]);
+  });
+
+  it("patches options.txt resourcePacks and generates iris.properties cleanly", () => {
+    const base = "maxFps:120\nresourcePacks:[\"vanilla\"]\n";
+    const patched = patchOptionsTxtResourcePacks(base, ["custom-ui.zip", "my-pack"]);
+    expect(patched).toContain('resourcePacks:["vanilla","file/custom-ui.zip","file/my-pack"]');
+
+    const added = patchOptionsTxtResourcePacks("maxFps:120\n", ["pack.zip"]);
+    expect(added).toContain('resourcePacks:["vanilla","file/pack.zip"]');
+
+    expect(buildIrisProperties("BSL_v10.1.8.zip")).toContain("shaderPack=BSL_v10.1.8.zip\nenableShaders=true");
+    expect(buildIrisProperties(null)).toContain("enableShaders=false");
   });
 });

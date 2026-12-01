@@ -153,3 +153,64 @@ export async function provisionShowcaseMods(
 
   return { mcVersion, sodiumJar, irisJar, warnings };
 }
+
+export interface ResolvedShaderPack {
+  name: string;
+  path: string;
+  source: "local" | "modrinth";
+}
+
+/**
+ * Resolves a shaderpack from either a local .zip/folder path or a "modrinth:<slug>" specifier
+ * (e.g. "modrinth:bsl-shaders", "modrinth:complementary-reimagined").
+ */
+export async function resolveShaderPack(
+  paths: SpyglassPaths,
+  spec: string,
+  mcVersion = DEFAULT_MC_VERSION,
+  baseDir = process.cwd(),
+): Promise<ResolvedShaderPack> {
+  if (spec.startsWith("modrinth:")) {
+    const slug = spec.slice("modrinth:".length).trim();
+    if (!slug) {
+      throw new Error(`Invalid shaderPack specifier: "${spec}"`);
+    }
+    const cacheDir = path.join(paths.modsCacheDir, "shaderpacks");
+    await fsp.mkdir(cacheDir, { recursive: true });
+    const metaPath = path.join(cacheDir, `${slug}.meta.json`);
+    try {
+      const cached = JSON.parse(await fsp.readFile(metaPath, "utf8")) as {
+        file: string;
+      };
+      const candidate = path.join(cacheDir, cached.file);
+      await fsp.access(candidate);
+      return { name: cached.file, path: candidate, source: "modrinth" };
+    } catch {
+      // fetch from Modrinth
+    }
+
+    const versions = await fetchJson<Array<ModrinthVersion & { game_versions?: string[] }>>(
+      `${MODRINTH_API_BASE}/project/${encodeURIComponent(slug)}/version?loaders=${encodeURIComponent(JSON.stringify(["iris"]))}`,
+    );
+    const chosen =
+      versions.find((v) => v.game_versions?.includes(mcVersion) && v.version_type === "release") ??
+      versions.find((v) => v.version_type === "release") ??
+      versions[0];
+    if (!chosen || chosen.files.length === 0) {
+      throw new Error(`No Iris shaderpack found on Modrinth for slug "${slug}"`);
+    }
+    const file = chosen.files.find((f) => f.primary) ?? chosen.files[0]!;
+    const dest = path.join(cacheDir, file.filename);
+    await downloadFile({ url: file.url, dest, sha1: file.hashes?.sha1 });
+    await fsp.writeFile(
+      metaPath,
+      JSON.stringify({ id: chosen.id, version: chosen.version_number, file: file.filename }, null, 2),
+      "utf8",
+    );
+    return { name: file.filename, path: dest, source: "modrinth" };
+  }
+
+  const resolved = path.isAbsolute(spec) ? spec : path.resolve(baseDir, spec);
+  await fsp.access(resolved);
+  return { name: path.basename(resolved), path: resolved, source: "local" };
+}

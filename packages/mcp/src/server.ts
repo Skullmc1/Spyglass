@@ -29,6 +29,14 @@ export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) 
       mcVersion: z.string().optional().describe("Minecraft version (defaults to 26.3)"),
       profile: z.enum(["verify", "showcase"]).optional().describe("Runtime profile ('verify' vanilla fast, or 'showcase')"),
       shaders: z.boolean().optional().describe("Auto-provision Sodium+Iris 26.3 in showcase profile"),
+      shaderPack: z
+        .string()
+        .optional()
+        .describe("Optional Iris shaderpack: local .zip/folder path or 'modrinth:<slug>' (e.g. 'modrinth:bsl-shaders')"),
+      resourcePacks: z
+        .array(z.string())
+        .optional()
+        .describe("Optional local resource pack .zip or folder paths to mount and enable"),
       resetWorld: z.boolean().optional().describe("Reset the test world before starting"),
       worldName: z.string().optional().describe("Singleplayer world folder name (when loader='fabric' or 'neoforge')"),
       worldType: z.enum(["flat", "normal"]).optional().describe("Singleplayer world generator ('flat' default or 'normal')"),
@@ -62,6 +70,8 @@ export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) 
               mcVersion: args.mcVersion,
               profile: args.profile,
               shaders: args.shaders,
+              shaderPack: args.shaderPack,
+              resourcePacks: args.resourcePacks,
               resetWorld: args.resetWorld,
               worldName: args.worldName,
               worldType: args.worldType,

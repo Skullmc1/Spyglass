@@ -5,13 +5,17 @@ import { describe, expect, it } from "vitest";
 import { createSpyglassMcpServer, loadShotfile, RunActionSchema } from "./index.js";
 
 describe("@spyglass/mcp", () => {
-  it("validates batched action sequences including overlays and hoverSlots", () => {
+  it("validates batched action sequences including overlays, hoverSlots, and rich mod interactions", () => {
     const actions = [
       { type: "command", command: "/spyglassdemo shop" },
       { type: "wait_for", event: "gui_open" },
       { type: "capture", name: "shop_gui", region: "gui", overlay: "slot_indices" },
-      { type: "capture", name: "shop_sheet", region: "gui", hoverSlots: [11, 13, 15] },
+      { type: "capture", name: "shop_sheet", region: "gui", hoverSlots: [11, 13, 15], hoverShift: true },
       { type: "click_slot", slot: 11 },
+      { type: "interact_block", x: 0, y: -59, z: 2, face: "north" },
+      { type: "type_text", text: "cherry", clearFirst: true, submit: false },
+      { type: "click_widget", label: "Search" },
+      { type: "press_key", key: "escape" },
       { type: "wait_for", event: "title", contains: "PURCHASED" },
     ];
     for (const a of actions) {

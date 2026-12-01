@@ -21,6 +21,8 @@ export interface ClientLaunchOptions {
   neoforge?: ProvisionedNeoForge;
   lensModJar: string;
   extraModJars?: string[];
+  resourcePacks?: string[];
+  shaderPack?: string;
   instanceName?: string;
   username?: string;
   rpcPort?: number;
@@ -91,6 +93,65 @@ export function mergeClasspath(
     result.push(clientJar);
   }
   return result;
+}
+
+export function patchOptionsTxtResourcePacks(content: string, packNames: string[]): string {
+  const entries = ["vanilla", ...packNames.map((n) => `file/${n}`)];
+  const line = `resourcePacks:${JSON.stringify(entries)}`;
+  const lines = content.split(/\r?\n/);
+  let replaced = false;
+  const out = lines.map((l) => {
+    if (l.startsWith("resourcePacks:")) {
+      replaced = true;
+      return line;
+    }
+    return l;
+  });
+  if (!replaced) {
+    // Insert before trailing empty line if present
+    if (out.length > 0 && out[out.length - 1] === "") {
+      out.splice(out.length - 1, 0, line);
+    } else {
+      out.push(line);
+    }
+  }
+  return out.join("\n").replace(/\n*$/, "\n");
+}
+
+export function buildIrisProperties(shaderPackName: string | null): string {
+  if (shaderPackName) {
+    return [
+      `shaderPack=${shaderPackName}`,
+      `enableShaders=true`,
+      `disableUpdateMessage=true`,
+    ].join("\n") + "\n";
+  }
+  return [
+    `shaderPack=`,
+    `enableShaders=false`,
+    `disableUpdateMessage=true`,
+  ].join("\n") + "\n";
+}
+
+async function syncFileOrDir(src: string, dest: string): Promise<void> {
+  const srcStat = await fsp.stat(src);
+  if (srcStat.isDirectory()) {
+    await fsp.rm(dest, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    await fsp.cp(src, dest, { recursive: true, force: true });
+    return;
+  }
+  let needsCopy = true;
+  try {
+    const destStat = await fsp.stat(dest);
+    if (!destStat.isDirectory() && srcStat.size === destStat.size && destStat.mtimeMs >= srcStat.mtimeMs) {
+      needsCopy = false;
+    }
+  } catch {
+    needsCopy = true;
+  }
+  if (needsCopy) {
+    await fsp.copyFile(src, dest);
+  }
 }
 
 const DEFAULT_OPTIONS_TXT = [
@@ -190,10 +251,43 @@ export class ManagedMinecraftClient {
     }
 
     const optionsPath = path.join(this.gameDir, "options.txt");
+    let optionsContent: string;
     try {
-      await fsp.access(optionsPath);
+      optionsContent = await fsp.readFile(optionsPath, "utf8");
     } catch {
-      await fsp.writeFile(optionsPath, DEFAULT_OPTIONS_TXT, "utf8");
+      optionsContent = DEFAULT_OPTIONS_TXT;
+    }
+
+    // Sync local resource packs (.zip files or directories) and update options.txt
+    const mountedPackNames: string[] = [];
+    if (this.opts.resourcePacks && this.opts.resourcePacks.length > 0) {
+      const rpDir = path.join(this.gameDir, "resourcepacks");
+      await fsp.mkdir(rpDir, { recursive: true });
+      for (const rp of this.opts.resourcePacks) {
+        const name = path.basename(rp);
+        await syncFileOrDir(rp, path.join(rpDir, name));
+        mountedPackNames.push(name);
+      }
+    }
+    const updatedOptions = patchOptionsTxtResourcePacks(optionsContent, mountedPackNames);
+    await fsp.writeFile(optionsPath, updatedOptions, "utf8");
+
+    // Sync optional Iris shaderpack and write config/iris.properties
+    const irisConfigPath = path.join(this.gameDir, "config", "iris.properties");
+    if (this.opts.shaderPack) {
+      const spDir = path.join(this.gameDir, "shaderpacks");
+      await fsp.mkdir(spDir, { recursive: true });
+      const spName = path.basename(this.opts.shaderPack);
+      await syncFileOrDir(this.opts.shaderPack, path.join(spDir, spName));
+      await fsp.mkdir(path.dirname(irisConfigPath), { recursive: true });
+      await fsp.writeFile(irisConfigPath, buildIrisProperties(spName), "utf8");
+    } else {
+      try {
+        await fsp.access(irisConfigPath);
+        await fsp.writeFile(irisConfigPath, buildIrisProperties(null), "utf8");
+      } catch {
+        // iris.properties not present
+      }
     }
   }
 

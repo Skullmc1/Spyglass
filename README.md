@@ -42,6 +42,20 @@ Tested across **Farmer's Delight Refabricated**, **AppleSkin**, **Traveler's Bac
 | :---: | :---: |
 | ![Nature's Compass GUI](docs/showcase/natures-compass-gui.png) | ![Biomes O' Plenty Aerial](docs/showcase/biomes-o-plenty-aerial.png) |
 
+#### Rich Interactions & Shaderpack + Resource Pack Studio
+
+| `interact_block` — Farmer's Delight Cooking Pot Card | `hoverShift: true` — Expanded Mod Ability Tooltips |
+| :---: | :---: |
+| ![Cooking Pot Block Interaction](docs/showcase/cooking-pot-interact-card.png) | ![Shift-Expanded Tooltips](docs/showcase/shift-tooltips-expanded.png) |
+
+| `type_text` + `click_widget` — Nature's Compass Filter | `shaderPack: "modrinth:bsl-shaders"` + Custom Resource Pack |
+| :---: | :---: |
+| ![Nature's Compass Filtered](docs/showcase/natures-compass-filtered.png) | ![BSL Shaders + Resource Pack Hero](docs/showcase/bsl-shaders-resourcepack-hero.png) |
+
+**Automated BSL Shaders + Custom Resource Pack Orbital Turntable (`record_orbit` -> WebP):**
+
+![BSL Shaders Studio Orbit](docs/showcase/bsl-shaders-orbit.webp)
+
 ---
 
 ### 2. [Arcanum v1.12.5](https://github.com/Skullmc1/Arcanum) (Paper 26.3) — Codex GUIs, Live HUD, Particle Trails & `/hat`
@@ -102,8 +116,9 @@ flowchart LR
 2. **Dual-Loader In-Game Harness (`mods/lens` + `mods/lens-neoforge`):** Lightweight Java 25 Fabric 26.3 and NeoForge 26.3 mods sharing a single loader-agnostic RPC core and Mixin suite. Exposes a localhost-only WebSocket RPC bridge supporting:
    - **Direct Framebuffer Capture:** Grabs PNGs straight from `GameRenderer.mainRenderTarget()` with automatic vanilla toast suppression and frame-synced settle ticks.
    - **Singleplayer Mod Worlds (`open_singleplayer` + `server_command`):** Automatically creates/resets clean classic superflat (`WorldPresets.FLAT`) or normal singleplayer worlds for Fabric & NeoForge mods and runs integrated-server commands (`build_studio`, `setblock`, `give`, `tp`, `time set`).
-   - **Virtual Cursor Hover (`hover_slot`):** Injects virtual GUI coordinates into `MouseHandler` so Minecraft renders real multi-line item tooltips on any slot without moving your real OS mouse.
-   - **Full Input Automation:** `send_command`, `click_slot` (`left`, `right`, `shift_left`, `shift_right`, `middle`, `drop`), `use_item` (right-click held custom items like Codex books, warp stones, or wands), `close_screen`, `clear_chat`.
+   - **Virtual Cursor & Modifiers (`hover_slot` with `shift`/`ctrl`/`alt`):** Injects virtual GUI coordinates into `MouseHandler` and virtual modifier keys into `InputConstants` so Minecraft and mods render real multi-line and Shift-expanded tooltips without touching your OS mouse or keyboard.
+   - **Full Input & Custom-Screen Automation:** `send_command`, `click_slot`, `use_item` (right-click held items), `interact_block` (right-click placed blocks like Cooking Pots or chests), `click_widget` (by label or index), `type_text` (search boxes & `EditBox` inputs), `press_key` (`escape`, `e`, `f3`, mod keybinds), `close_screen`, `clear_chat`.
+   - **Resource Pack & Shaderpack Studio (`resourcePacks` + `shaderPack`):** Mount local `.zip`/folder resource packs automatically in `options.txt` and auto-provision local or Modrinth Iris shaderpacks (e.g. `shaderPack: "modrinth:bsl-shaders"`) via `config/iris.properties`.
    - **Detached Freecam & Telephoto FOV:** Overrides `Camera.alignWithEntity` and `Camera.calculateFov` plus `GameRenderer.renderItemInHand` for unobstructed showcase photography and smooth orbital camera splines.
    - **"Minecraft DevTools" State Dump:** Extracts open container slots, `DataComponents.LORE`, `ITEM_MODEL`, `CUSTOM_MODEL_DATA`, pixel bounds, active bossbars, scoreboards, Titles/Subtitles, ActionBars, chat history, and nearby `Display`/`ArmorStand` entities.
 3. **Imaging, Linters & Showcase Studio (`@spyglass/imaging` + `@spyglass/mcp`):**

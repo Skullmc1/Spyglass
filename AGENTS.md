@@ -74,6 +74,8 @@ Manage the local Paper 26.3 + warm Fabric Lens session, OR a singleplayer Fabric
 - `mcVersion`: default `"26.3"`
 - `profile`: `"verify"` (default, fast vanilla) or `"showcase"`
 - `shaders`: boolean (in `"showcase"` profile, auto-provisions Sodium + Iris 26.3 for the active loader)
+- `shaderPack`: optional local `.zip`/folder shaderpack path OR `"modrinth:<slug>"` (e.g. `"modrinth:bsl-shaders"`, `"modrinth:complementary-reimagined"`) — automatically enables Sodium + Iris and writes `config/iris.properties`
+- `resourcePacks`: optional array of local `.zip` or folder resource pack paths to mount and enable in `options.txt`
 - `resetWorld`: boolean (recommended `true` for deterministic visual regression tests)
 - `worldName`: singleplayer world folder name (`"spyglass_test"` default)
 - `worldType`: `"flat"` (default classic superflat at Y=-60) or `"normal"`
@@ -92,10 +94,14 @@ Supported `actions` entries:
 | `wait_ready` | `settleFrames?, timeoutMs?` | Wait for chunks, resource pack reloads, and settle frames |
 | `wait_for` | `event: "gui_open"\|"gui_close"\|"chat"\|"title"\|"actionbar"`, `contains?, timeoutMs?` | Wait deterministically for a specific client event |
 | `click_slot` | `slot: number`, `button?: "left"\|"right"\|"shift_left"\|"shift_right"\|"middle"\|"drop"` | Click a container slot |
-| `hover_slot` | `slot: number` | Move virtual cursor over a slot to render its hover tooltip |
-| `clear_hover` | — | Release virtual cursor override |
+| `hover_slot` | `slot: number, shift?, ctrl?, alt?` | Move virtual cursor over a slot (optionally holding Shift/Ctrl/Alt for expanded mod tooltips) |
+| `clear_hover` | — | Release virtual cursor and virtual modifier overrides |
 | `close_screen` | — | Close active container/screen |
 | `use_item` | `hand?: "main"\|"off"`, `slot?: 0..8` | Select hotbar slot and right-click held item |
+| `interact_block` | `x, y, z, face?: "up"\|"down"\|"north"\|"south"\|"east"\|"west", hand?, slot?` | Right-click a placed block in-world (chests, Cooking Pots, Waystones, etc.) |
+| `click_widget` | `index? \| label? \| x+y, button?: "left"\|"right"\|"middle"` | Click a button/widget on any open custom/non-container screen |
+| `type_text` | `text: string, widgetIndex?, widgetLabel?, clearFirst?, submit?` | Type into a focused or matching `EditBox` (search bars, config fields) |
+| `press_key` | `key: string, shift?, ctrl?, alt?` | Dispatch a keyboard press/release (`"escape"`, `"enter"`, `"e"`, `"f3"`, mod keybinds) |
 | `clear_chat` | — | Clear client chat history (call after setup commands for clean screenshots!) |
 | `camera` | `x, y, z, yaw, pitch, fov?, hideHand?` | Set detached freecam to an exact pose |
 | `frame_box` | `min: {x,y,z}`, `max: {x,y,z}`, `angle?, fov?, padding?` | Auto-frame a 3D bounding box (`front_iso`, `back_iso`, `three_quarter`, `eye_level`, `top`) |
@@ -103,7 +109,7 @@ Supported `actions` entries:
 | `reset_camera` | — | Return camera to normal first-person player view |
 | `build_studio` | `preset?: "pedestal"\|"plaza"\|"dark_void"`, `center?: {x,y,z}` | Build an instant scenic showcase stage via server blocks |
 | `record_orbit` | `name, center?, targetDisplay?, radius?, heightOffset?, startAngleDeg?, sweepDeg?, frames?, fps?, fov?, hideHud?, format: "webp"\|"gif"\|"mp4", maxWidth?` | Capture an orbital freecam animation via `ffmpeg` |
-| `capture` | `name, region?, padding?, hideHud?, hideHand?, hoverSlots?, overlay?: "none"\|"slot_indices", checkMissingTextures?, showcaseCard?` | Capture a PNG (`full`, `gui`, `chat`, `scoreboard`, `hotbar`, `title`, `actionbar`), optional `slot_indices` overlay, optional `hoverSlots` contact sheet, and/or optional `showcaseCard` |
+| `capture` | `name, region?, padding?, hideHud?, hideHand?, hoverSlots?, hoverShift?, overlay?: "none"\|"slot_indices", checkMissingTextures?, showcaseCard?` | Capture a PNG (`full`, `gui`, `chat`, `scoreboard`, `hotbar`, `title`, `actionbar`), optional `slot_indices` overlay, optional `hoverSlots` contact sheet (with optional `hoverShift: true`), and/or optional `showcaseCard` |
 
 #### `spyglass_inspect`
 Returns live `ClientState` (`player`, `screen` with slots/lore/model data, `scoreboard`, `bossbars`, `title`, `actionbar`, `recentChat`, `nearbyDisplays`), `serverErrors`, and `lintFindings` without capturing pixels.

@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
+import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.platform.Window;
 import dev.spyglass.lens.mixin.AbstractContainerScreenAccessor;
@@ -16,9 +17,12 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -27,15 +31,25 @@ import java.util.function.Function;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
+import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.LerpingBossEvent;
+import net.minecraft.client.gui.components.events.ContainerEventHandler;
+import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.client.gui.screens.DisconnectedScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.client.input.CharacterEvent;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.input.MouseButtonInfo;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.client.server.IntegratedServer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -60,6 +74,8 @@ import net.minecraft.world.level.levelgen.WorldDimensions;
 import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.scores.DisplaySlot;
 import net.minecraft.world.scores.Objective;
 import net.minecraft.world.scores.PlayerScoreEntry;
@@ -97,6 +113,10 @@ public final class LensRpcRouter {
             case "set_camera" -> runOnClient(client -> handleSetCamera(params));
             case "reset_camera" -> runOnClient(client -> handleResetCamera());
             case "use_item" -> runOnClient(client -> handleUseItem(client, params));
+            case "interact_block" -> runOnClient(client -> handleInteractBlock(client, params));
+            case "click_widget" -> runOnClient(client -> handleClickWidget(client, params));
+            case "type_text" -> runOnClient(client -> handleTypeText(client, params));
+            case "press_key" -> runOnClient(client -> handlePressKey(client, params));
             case "clear_chat" -> runOnClient(this::handleClearChat);
             default -> CompletableFuture.failedFuture(
                     new LensWebSocketServer.LensRpcException("METHOD_NOT_FOUND", "Unknown method: " + method)
@@ -433,7 +453,11 @@ public final class LensRpcRouter {
         Slot slot = menu.slots.get(slotIndex);
         double mouseX = acc.spyglass$getLeftPos() + slot.x + 8.0;
         double mouseY = acc.spyglass$getTopPos() + slot.y + 8.0;
+        boolean shift = params.has("shift") && params.get("shift").getAsBoolean();
+        boolean ctrl = params.has("ctrl") && params.get("ctrl").getAsBoolean();
+        boolean alt = params.has("alt") && params.get("alt").getAsBoolean();
         LensVirtualMouse.set(mouseX, mouseY);
+        LensVirtualMouse.setModifiers(shift, ctrl, alt);
 
         ItemStack stack = slot.getItem();
         JsonObject res = new JsonObject();
@@ -520,6 +544,277 @@ public final class LensRpcRouter {
         JsonObject res = new JsonObject();
         res.addProperty("used", true);
         res.addProperty("result", result.toString());
+        return res;
+    }
+
+    private JsonElement handleInteractBlock(Minecraft client, JsonObject params) {
+        if (client.player == null || client.gameMode == null || client.level == null) {
+            throw new LensWebSocketServer.LensRpcException("NOT_IN_WORLD", "Player is not in a world");
+        }
+        if (params.has("slot") && !params.get("slot").isJsonNull()) {
+            int slot = params.get("slot").getAsInt();
+            if (slot >= 0 && slot <= 8) {
+                client.player.getInventory().setSelectedSlot(slot);
+            }
+        }
+        int x = params.get("x").getAsInt();
+        int y = params.get("y").getAsInt();
+        int z = params.get("z").getAsInt();
+        String faceStr = params.has("face") && !params.get("face").isJsonNull()
+                ? params.get("face").getAsString().toLowerCase(Locale.ROOT)
+                : "up";
+        Direction dir = switch (faceStr) {
+            case "down" -> Direction.DOWN;
+            case "north" -> Direction.NORTH;
+            case "south" -> Direction.SOUTH;
+            case "east" -> Direction.EAST;
+            case "west" -> Direction.WEST;
+            default -> Direction.UP;
+        };
+        String handStr = params.has("hand") ? params.get("hand").getAsString() : "main";
+        InteractionHand hand = "off".equalsIgnoreCase(handStr)
+                ? InteractionHand.OFF_HAND
+                : InteractionHand.MAIN_HAND;
+
+        BlockPos pos = new BlockPos(x, y, z);
+        Vec3 hitLoc = Vec3.atCenterOf(pos).relative(dir, 0.5);
+        BlockHitResult hit = new BlockHitResult(hitLoc, dir, pos, false);
+        InteractionResult result = client.gameMode.useItemOn(client.player, hand, hit);
+
+        JsonObject res = new JsonObject();
+        res.addProperty("interacted", true);
+        res.addProperty("result", result.toString());
+        Screen open = client.gui.screen();
+        if (open != null) res.addProperty("screenClass", open.getClass().getName());
+        else res.add("screenClass", JsonNull.INSTANCE);
+        return res;
+    }
+
+    private static List<AbstractWidget> collectWidgets(Screen screen) {
+        List<AbstractWidget> out = new ArrayList<>();
+        Set<Object> visited = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        collectWidgetsRecursive(screen, out, visited);
+        return out;
+    }
+
+    private static void collectWidgetsRecursive(
+            ContainerEventHandler container,
+            List<AbstractWidget> out,
+            Set<Object> visited
+    ) {
+        if (!visited.add(container)) return;
+        for (GuiEventListener child : container.children()) {
+            if (child instanceof AbstractWidget w) {
+                if (visited.add(w)) {
+                    out.add(w);
+                }
+            }
+            if (child instanceof ContainerEventHandler nested) {
+                collectWidgetsRecursive(nested, out, visited);
+            }
+        }
+    }
+
+    private JsonElement handleClickWidget(Minecraft client, JsonObject params) {
+        Screen screen = client.gui.screen();
+        if (screen == null) {
+            throw new LensWebSocketServer.LensRpcException("NO_SCREEN", "No screen is currently open");
+        }
+        String btnStr = params.has("button") && !params.get("button").isJsonNull()
+                ? params.get("button").getAsString().toLowerCase(Locale.ROOT)
+                : "left";
+        int btn = switch (btnStr) {
+            case "right" -> 1;
+            case "middle" -> 2;
+            default -> 0;
+        };
+
+        double targetX;
+        double targetY;
+        String matchedLabel = null;
+
+        if (params.has("x") && !params.get("x").isJsonNull() && params.has("y") && !params.get("y").isJsonNull()) {
+            targetX = params.get("x").getAsDouble();
+            targetY = params.get("y").getAsDouble();
+        } else {
+            List<AbstractWidget> widgets = collectWidgets(screen);
+            AbstractWidget target = null;
+            if (params.has("index") && !params.get("index").isJsonNull()) {
+                int idx = params.get("index").getAsInt();
+                if (idx < 0 || idx >= widgets.size()) {
+                    throw new LensWebSocketServer.LensRpcException(
+                            "INVALID_WIDGET",
+                            "Widget index " + idx + " out of range (0.." + (widgets.size() - 1) + ")"
+                    );
+                }
+                target = widgets.get(idx);
+            } else if (params.has("label") && !params.get("label").isJsonNull()) {
+                String needle = params.get("label").getAsString().toLowerCase(Locale.ROOT);
+                for (AbstractWidget w : widgets) {
+                    if (!w.visible) continue;
+                    String msg = w.getMessage() != null ? w.getMessage().getString() : "";
+                    if (msg.toLowerCase(Locale.ROOT).contains(needle)) {
+                        target = w;
+                        break;
+                    }
+                }
+                if (target == null) {
+                    throw new LensWebSocketServer.LensRpcException(
+                            "WIDGET_NOT_FOUND",
+                            "No visible widget found matching label \"" + params.get("label").getAsString() + "\""
+                    );
+                }
+            } else {
+                throw new LensWebSocketServer.LensRpcException(
+                        "BAD_REQUEST",
+                        "click_widget requires index, label, or x/y coordinates"
+                );
+            }
+            targetX = target.getX() + target.getWidth() / 2.0;
+            targetY = target.getY() + target.getHeight() / 2.0;
+            matchedLabel = target.getMessage() != null ? target.getMessage().getString() : "";
+        }
+
+        MouseButtonEvent ev = new MouseButtonEvent(targetX, targetY, new MouseButtonInfo(btn, 0));
+        screen.mouseClicked(ev, false);
+        screen.mouseReleased(ev);
+
+        JsonObject res = new JsonObject();
+        res.addProperty("clicked", true);
+        if (matchedLabel != null) res.addProperty("label", matchedLabel);
+        else res.add("label", JsonNull.INSTANCE);
+        res.addProperty("x", targetX);
+        res.addProperty("y", targetY);
+        return res;
+    }
+
+    private JsonElement handleTypeText(Minecraft client, JsonObject params) {
+        Screen screen = client.gui.screen();
+        if (screen == null) {
+            throw new LensWebSocketServer.LensRpcException("NO_SCREEN", "No screen is currently open");
+        }
+        String text = params.get("text").getAsString();
+        boolean clearFirst = params.has("clearFirst") && params.get("clearFirst").getAsBoolean();
+        boolean submit = params.has("submit") && params.get("submit").getAsBoolean();
+
+        List<AbstractWidget> widgets = collectWidgets(screen);
+        EditBox targetBox = null;
+        if (params.has("widgetIndex") && !params.get("widgetIndex").isJsonNull()) {
+            int idx = params.get("widgetIndex").getAsInt();
+            if (idx >= 0 && idx < widgets.size() && widgets.get(idx) instanceof EditBox eb) {
+                targetBox = eb;
+            }
+        } else if (params.has("widgetLabel") && !params.get("widgetLabel").isJsonNull()) {
+            String needle = params.get("widgetLabel").getAsString().toLowerCase(Locale.ROOT);
+            for (AbstractWidget w : widgets) {
+                if (w instanceof EditBox eb && w.visible) {
+                    String msg = w.getMessage() != null ? w.getMessage().getString() : "";
+                    if (msg.toLowerCase(Locale.ROOT).contains(needle)) {
+                        targetBox = eb;
+                        break;
+                    }
+                }
+            }
+        } else if (screen.getFocused() instanceof EditBox focusedBox) {
+            targetBox = focusedBox;
+        } else {
+            for (AbstractWidget w : widgets) {
+                if (w instanceof EditBox eb && w.visible && w.active) {
+                    targetBox = eb;
+                    break;
+                }
+            }
+        }
+
+        if (targetBox != null) {
+            screen.setFocused(targetBox);
+            targetBox.setFocused(true);
+            if (clearFirst) {
+                targetBox.setValue("");
+            }
+        }
+
+        for (int i = 0; i < text.length(); ) {
+            int cp = text.codePointAt(i);
+            i += Character.charCount(cp);
+            CharacterEvent cev = new CharacterEvent(cp);
+            if (!screen.charTyped(cev) && targetBox != null) {
+                targetBox.charTyped(cev);
+            }
+        }
+
+        if (submit) {
+            KeyEvent enterEv = new KeyEvent(InputConstants.KEY_RETURN, 0, 0);
+            screen.keyPressed(enterEv);
+        }
+
+        JsonObject res = new JsonObject();
+        res.addProperty("typed", true);
+        if (targetBox != null) res.addProperty("value", targetBox.getValue());
+        else res.add("value", JsonNull.INSTANCE);
+        return res;
+    }
+
+    private static int resolveKeyCode(String rawKey) {
+        String norm = rawKey.trim().toLowerCase(Locale.ROOT);
+        if (norm.startsWith("key.keyboard.")) {
+            return InputConstants.getKey(norm).getValue();
+        }
+        String mapped = switch (norm) {
+            case "esc", "escape" -> "key.keyboard.escape";
+            case "enter", "return" -> "key.keyboard.enter";
+            case "tab" -> "key.keyboard.tab";
+            case "space", " " -> "key.keyboard.space";
+            case "backspace" -> "key.keyboard.backspace";
+            case "delete", "del" -> "key.keyboard.delete";
+            case "up" -> "key.keyboard.up";
+            case "down" -> "key.keyboard.down";
+            case "left" -> "key.keyboard.left";
+            case "right" -> "key.keyboard.right";
+            case "shift", "lshift", "left_shift" -> "key.keyboard.left.shift";
+            case "ctrl", "control", "lctrl", "left_control" -> "key.keyboard.left.control";
+            case "alt", "lalt", "left_alt" -> "key.keyboard.left.alt";
+            default -> "key.keyboard." + norm.replace('_', '.');
+        };
+        InputConstants.Key key = InputConstants.getKey(mapped);
+        if (key == InputConstants.UNKNOWN) {
+            throw new LensWebSocketServer.LensRpcException("UNKNOWN_KEY", "Unknown key name: " + rawKey);
+        }
+        return key.getValue();
+    }
+
+    private JsonElement handlePressKey(Minecraft client, JsonObject params) {
+        String keyName = params.get("key").getAsString();
+        boolean shift = params.has("shift") && params.get("shift").getAsBoolean();
+        boolean ctrl = params.has("ctrl") && params.get("ctrl").getAsBoolean();
+        boolean alt = params.has("alt") && params.get("alt").getAsBoolean();
+
+        int keyCode = resolveKeyCode(keyName);
+        int modifiers = 0;
+        if (shift) modifiers |= InputConstants.MOD_SHIFT;
+        if (ctrl) modifiers |= InputConstants.MOD_CONTROL;
+        if (alt) modifiers |= InputConstants.MOD_ALT;
+
+        boolean prevShift = LensVirtualMouse.isShiftHeld();
+        boolean prevCtrl = LensVirtualMouse.isCtrlHeld();
+        boolean prevAlt = LensVirtualMouse.isAltHeld();
+        if (shift || ctrl || alt) {
+            LensVirtualMouse.setModifiers(shift, ctrl, alt);
+        }
+        try {
+            long handle = client.getWindow().handle();
+            KeyEvent ev = new KeyEvent(keyCode, 0, modifiers);
+            client.keyboardHandler.keyPress(handle, InputConstants.PRESS, ev);
+            client.keyboardHandler.keyPress(handle, InputConstants.RELEASE, ev);
+        } finally {
+            if (shift || ctrl || alt) {
+                LensVirtualMouse.setModifiers(prevShift, prevCtrl, prevAlt);
+            }
+        }
+
+        JsonObject res = new JsonObject();
+        res.addProperty("pressed", true);
+        res.addProperty("keyCode", keyCode);
         return res;
     }
 
@@ -754,6 +1049,29 @@ public final class LensRpcRouter {
                 sc.add("bounds", JsonNull.INSTANCE);
             }
             sc.add("slots", slotsArr);
+
+            JsonArray widgetsArr = new JsonArray();
+            List<AbstractWidget> widgets = collectWidgets(screen);
+            for (int i = 0; i < widgets.size(); i++) {
+                AbstractWidget widget = widgets.get(i);
+                JsonObject wo = new JsonObject();
+                wo.addProperty("index", i);
+                wo.addProperty("className", widget.getClass().getSimpleName());
+                wo.addProperty("label", widget.getMessage() != null ? widget.getMessage().getString() : "");
+                wo.addProperty("x", widget.getX());
+                wo.addProperty("y", widget.getY());
+                wo.addProperty("width", widget.getWidth());
+                wo.addProperty("height", widget.getHeight());
+                wo.addProperty("active", widget.active);
+                wo.addProperty("visible", widget.visible);
+                boolean isEdit = widget instanceof EditBox;
+                wo.addProperty("isEditBox", isEdit);
+                if (isEdit) {
+                    wo.addProperty("value", ((EditBox) widget).getValue());
+                }
+                widgetsArr.add(wo);
+            }
+            sc.add("widgets", widgetsArr);
             res.add("screen", sc);
         } else {
             res.add("screen", JsonNull.INSTANCE);

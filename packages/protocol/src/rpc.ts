@@ -83,6 +83,9 @@ export const ClickSlotResultSchema = z.object({
 
 export const HoverSlotParamsSchema = z.object({
   slot: z.number().int().nonnegative(),
+  shift: z.boolean().default(false),
+  ctrl: z.boolean().default(false),
+  alt: z.boolean().default(false),
 });
 export const HoverSlotResultSchema = z.object({
   hovered: z.boolean(),
@@ -160,6 +163,57 @@ export const ServerCommandResultSchema = z.object({
   executed: z.boolean(),
 });
 
+export const InteractBlockParamsSchema = z.object({
+  x: z.number().int(),
+  y: z.number().int(),
+  z: z.number().int(),
+  face: z.enum(["up", "down", "north", "south", "east", "west"]).default("up"),
+  hand: z.enum(["main", "off"]).default("main"),
+  slot: z.number().int().min(0).max(8).optional(),
+});
+export const InteractBlockResultSchema = z.object({
+  interacted: z.boolean(),
+  result: z.string(),
+  screenClass: z.string().nullable().optional(),
+});
+
+export const ClickWidgetParamsSchema = z.object({
+  index: z.number().int().nonnegative().optional(),
+  label: z.string().min(1).optional(),
+  x: z.number().optional(),
+  y: z.number().optional(),
+  button: z.enum(["left", "right", "middle"]).default("left"),
+});
+export const ClickWidgetResultSchema = z.object({
+  clicked: z.boolean(),
+  label: z.string().nullable().optional(),
+  x: z.number(),
+  y: z.number(),
+});
+
+export const TypeTextParamsSchema = z.object({
+  text: z.string(),
+  widgetIndex: z.number().int().nonnegative().optional(),
+  widgetLabel: z.string().min(1).optional(),
+  clearFirst: z.boolean().default(false),
+  submit: z.boolean().default(false),
+});
+export const TypeTextResultSchema = z.object({
+  typed: z.boolean(),
+  value: z.string().nullable().optional(),
+});
+
+export const PressKeyParamsSchema = z.object({
+  key: z.string().min(1),
+  shift: z.boolean().default(false),
+  ctrl: z.boolean().default(false),
+  alt: z.boolean().default(false),
+});
+export const PressKeyResultSchema = z.object({
+  pressed: z.boolean(),
+  keyCode: z.number().int(),
+});
+
 export const LensMethodMap = {
   ping: { params: PingParamsSchema, result: PingResultSchema },
   connect: { params: ConnectParamsSchema, result: ConnectResultSchema },
@@ -177,6 +231,10 @@ export const LensMethodMap = {
   set_camera: { params: SetCameraParamsSchema, result: SetCameraResultSchema },
   reset_camera: { params: ResetCameraParamsSchema, result: ResetCameraResultSchema },
   use_item: { params: UseItemParamsSchema, result: UseItemResultSchema },
+  interact_block: { params: InteractBlockParamsSchema, result: InteractBlockResultSchema },
+  click_widget: { params: ClickWidgetParamsSchema, result: ClickWidgetResultSchema },
+  type_text: { params: TypeTextParamsSchema, result: TypeTextResultSchema },
+  press_key: { params: PressKeyParamsSchema, result: PressKeyResultSchema },
   clear_chat: { params: ClearChatParamsSchema, result: ClearChatResultSchema },
 } as const;
 
