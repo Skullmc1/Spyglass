@@ -32,7 +32,8 @@
     "bin/spyglass.mjs",
     "README.md",
     "AGENTS.md",
-    "CLAUDE.md"
+    "CLAUDE.md",
+    "skills/spyglass/SKILL.md"
   ],
   "engines": {
     "node": ">=20.0.0"
