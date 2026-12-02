@@ -269,6 +269,174 @@ export const StartVideoResultSchema = z.object({
 
 export const StopVideoParamsSchema = z.object({});
 
+export const SkinModelSchema = z.enum(["classic", "slim"]);
+export type SkinModel = z.infer<typeof SkinModelSchema>;
+
+export const NpcPoseSchema = z.enum([
+  "standing",
+  "crouching",
+  "swimming",
+  "sleeping",
+  "fall_flying",
+]);
+export type NpcPose = z.infer<typeof NpcPoseSchema>;
+
+export const NpcEquipmentSchema = z.object({
+  mainHand: z.string().optional(),
+  offHand: z.string().optional(),
+  head: z.string().optional(),
+  chest: z.string().optional(),
+  legs: z.string().optional(),
+  feet: z.string().optional(),
+});
+export type NpcEquipment = z.infer<typeof NpcEquipmentSchema>;
+
+export const RigBonePoseSchema = z.object({
+  pitch: z.number().optional(),
+  yaw: z.number().optional(),
+  roll: z.number().optional(),
+  x: z.number().optional(),
+  y: z.number().optional(),
+  z: z.number().optional(),
+});
+export type RigBonePose = z.infer<typeof RigBonePoseSchema>;
+
+export const RigBonesSchema = z.object({
+  head: RigBonePoseSchema.optional(),
+  body: RigBonePoseSchema.optional(),
+  rightArm: RigBonePoseSchema.optional(),
+  leftArm: RigBonePoseSchema.optional(),
+  rightLeg: RigBonePoseSchema.optional(),
+  leftLeg: RigBonePoseSchema.optional(),
+});
+export type RigBones = z.infer<typeof RigBonesSchema>;
+
+export const RigPresetSchema = z.enum([
+  "wave",
+  "point",
+  "salute",
+  "cheer",
+  "sit",
+  "combat_stance",
+  "idle_breathe",
+  "crossed_arms",
+  "bow",
+  "t_pose",
+  "dab",
+]);
+export type RigPreset = z.infer<typeof RigPresetSchema>;
+
+export const SetSkinParamsSchema = z.object({
+  target: z.string().min(1).default("self"),
+  pngBase64: z.string().min(1),
+  model: SkinModelSchema.default("classic"),
+  capeBase64: z.string().min(1).optional(),
+  displayName: z.string().optional(),
+  showNameTag: z.boolean().optional(),
+});
+export const SetSkinResultSchema = z.object({
+  applied: z.boolean(),
+  target: z.string(),
+  model: SkinModelSchema,
+  hasCape: z.boolean(),
+});
+
+export const ClearSkinParamsSchema = z.object({
+  target: z.string().optional(),
+});
+export const ClearSkinResultSchema = z.object({
+  cleared: z.number().int().nonnegative(),
+});
+
+export const SetNameParamsSchema = z.object({
+  target: z.string().min(1).default("self"),
+  displayName: z.string().optional(),
+  showNameTag: z.boolean().optional(),
+});
+export const SetNameResultSchema = z.object({
+  applied: z.boolean(),
+  target: z.string(),
+});
+
+export const SetRigParamsSchema = z.object({
+  target: z.string().min(1).default("self"),
+  preset: RigPresetSchema.optional(),
+  mode: z.enum(["set", "add"]).default("set"),
+  durationMs: z.number().int().min(0).max(60_000).default(0),
+  easing: z.enum(["linear", "ease_in_out", "ease_out"]).default("ease_in_out"),
+  loop: z.boolean().default(true),
+  bones: RigBonesSchema.optional(),
+});
+export const SetRigResultSchema = z.object({
+  applied: z.boolean(),
+  target: z.string(),
+  preset: z.string().optional(),
+});
+
+export const ClearRigParamsSchema = z.object({
+  target: z.string().optional(),
+});
+export const ClearRigResultSchema = z.object({
+  cleared: z.number().int().nonnegative(),
+});
+
+export const SpawnNpcParamsSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().optional(),
+  showNameTag: z.boolean().default(true),
+  x: z.number(),
+  y: z.number(),
+  z: z.number(),
+  yaw: z.number().default(0),
+  pitch: z.number().default(0),
+  headYaw: z.number().optional(),
+  pose: NpcPoseSchema.default("standing"),
+  pngBase64: z.string().min(1).optional(),
+  model: SkinModelSchema.default("classic"),
+  capeBase64: z.string().min(1).optional(),
+  equipment: NpcEquipmentSchema.optional(),
+  rig: SetRigParamsSchema.omit({ target: true }).optional(),
+});
+export const SpawnNpcResultSchema = z.object({
+  id: z.string(),
+  entityId: z.number().int(),
+  x: z.number(),
+  y: z.number(),
+  z: z.number(),
+});
+
+export const UpdateNpcParamsSchema = z.object({
+  id: z.string().min(1),
+  x: z.number().optional(),
+  y: z.number().optional(),
+  z: z.number().optional(),
+  yaw: z.number().optional(),
+  pitch: z.number().optional(),
+  headYaw: z.number().optional(),
+  lookAt: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional(),
+  durationMs: z.number().int().min(0).max(60_000).default(0),
+  easing: z.enum(["linear", "ease_in_out", "ease_out"]).default("ease_in_out"),
+  pose: NpcPoseSchema.optional(),
+  name: z.string().optional(),
+  showNameTag: z.boolean().optional(),
+  equipment: NpcEquipmentSchema.optional(),
+  swingArm: z.enum(["main", "off"]).optional(),
+});
+export const UpdateNpcResultSchema = z.object({
+  id: z.string(),
+  entityId: z.number().int(),
+  x: z.number(),
+  y: z.number(),
+  z: z.number(),
+});
+
+export const RemoveNpcParamsSchema = z.object({
+  id: z.string().optional(),
+});
+export const RemoveNpcResultSchema = z.object({
+  removed: z.number().int().nonnegative(),
+});
+
 export const LensMethodMap = {
   ping: { params: PingParamsSchema, result: PingResultSchema },
   connect: { params: ConnectParamsSchema, result: ConnectResultSchema },
@@ -294,6 +462,14 @@ export const LensMethodMap = {
   type_text: { params: TypeTextParamsSchema, result: TypeTextResultSchema },
   press_key: { params: PressKeyParamsSchema, result: PressKeyResultSchema },
   clear_chat: { params: ClearChatParamsSchema, result: ClearChatResultSchema },
+  set_skin: { params: SetSkinParamsSchema, result: SetSkinResultSchema },
+  clear_skin: { params: ClearSkinParamsSchema, result: ClearSkinResultSchema },
+  set_name: { params: SetNameParamsSchema, result: SetNameResultSchema },
+  spawn_npc: { params: SpawnNpcParamsSchema, result: SpawnNpcResultSchema },
+  update_npc: { params: UpdateNpcParamsSchema, result: UpdateNpcResultSchema },
+  remove_npc: { params: RemoveNpcParamsSchema, result: RemoveNpcResultSchema },
+  set_rig: { params: SetRigParamsSchema, result: SetRigResultSchema },
+  clear_rig: { params: ClearRigParamsSchema, result: ClearRigResultSchema },
 } as const;
 
 export type LensMethod = keyof typeof LensMethodMap;

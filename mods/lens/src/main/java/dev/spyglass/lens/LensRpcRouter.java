@@ -123,6 +123,14 @@ public final class LensRpcRouter {
             case "type_text" -> runOnClient(client -> handleTypeText(client, params));
             case "press_key" -> runOnClient(client -> handlePressKey(client, params));
             case "clear_chat" -> runOnClient(this::handleClearChat);
+            case "set_skin" -> runOnClient(client -> handleSetSkin(client, params));
+            case "clear_skin" -> runOnClient(client -> handleClearSkin(client, params));
+            case "set_name" -> runOnClient(client -> handleSetName(params));
+            case "spawn_npc" -> runOnClient(client -> handleSpawnNpc(client, params));
+            case "update_npc" -> runOnClient(client -> handleUpdateNpc(client, params));
+            case "remove_npc" -> runOnClient(client -> handleRemoveNpc(client, params));
+            case "set_rig" -> runOnClient(client -> handleSetRig(params));
+            case "clear_rig" -> runOnClient(client -> handleClearRig(params));
             default -> CompletableFuture.failedFuture(
                     new LensWebSocketServer.LensRpcException("METHOD_NOT_FOUND", "Unknown method: " + method)
             );
@@ -155,10 +163,13 @@ public final class LensRpcRouter {
     }
 
     public void onServerDisconnected(Minecraft client) {
+        LensNpcManager.clearAll(client);
+        LensRigManager.clearRig(null);
         eventSink.accept("disconnected", new JsonObject());
     }
 
     public void onClientTick(Minecraft client) {
+        LensNpcManager.tick(client);
         if (client.gui != null && client.gui.toastManager() != null) {
             client.gui.toastManager().clear();
         }
@@ -1660,6 +1671,180 @@ public final class LensRpcRouter {
                 if (future != null) future.completeExceptionally(t);
             }
         });
+    }
+
+    private JsonObject handleSetSkin(Minecraft client, JsonObject params) {
+        String target = getOptionalString(params, "target");
+        if (target == null || target.isBlank()) target = "self";
+        String pngBase64 = getOptionalString(params, "pngBase64");
+        if (pngBase64 == null || pngBase64.isBlank()) {
+            throw new IllegalArgumentException("set_skin requires non-empty pngBase64");
+        }
+        String model = getOptionalString(params, "model");
+        if (model == null || model.isBlank()) model = "classic";
+        String capeBase64 = getOptionalString(params, "capeBase64");
+        String displayName = getOptionalString(params, "displayName");
+        Boolean showNameTag = getOptionalBoolean(params, "showNameTag");
+        try {
+            boolean hasCape = LensSkinManager.setSkin(client, target, pngBase64, model, capeBase64, displayName, showNameTag);
+            JsonObject res = new JsonObject();
+            res.addProperty("applied", true);
+            res.addProperty("target", target);
+            res.addProperty("model", "slim".equalsIgnoreCase(model) ? "slim" : "classic");
+            res.addProperty("hasCape", hasCape);
+            return res;
+        } catch (IOException e) {
+            throw new RuntimeException("Failed to decode skin PNG: " + e.getMessage(), e);
+        }
+    }
+
+    private JsonObject handleClearSkin(Minecraft client, JsonObject params) {
+        String target = getOptionalString(params, "target");
+        int cleared = LensSkinManager.clearSkin(client, target);
+        JsonObject res = new JsonObject();
+        res.addProperty("cleared", cleared);
+        return res;
+    }
+
+    private JsonObject handleSetName(JsonObject params) {
+        String target = getOptionalString(params, "target");
+        if (target == null || target.isBlank()) target = "self";
+        String displayName = getOptionalString(params, "displayName");
+        Boolean showNameTag = getOptionalBoolean(params, "showNameTag");
+        LensSkinManager.setName(target, displayName, showNameTag);
+        JsonObject res = new JsonObject();
+        res.addProperty("applied", true);
+        res.addProperty("target", target);
+        return res;
+    }
+
+    private JsonObject handleSpawnNpc(Minecraft client, JsonObject params) {
+        String id = getOptionalString(params, "id");
+        if (id == null || id.isBlank()) {
+            throw new IllegalArgumentException("spawn_npc requires non-empty id");
+        }
+        String name = getOptionalString(params, "name");
+        Boolean showNameOpt = getOptionalBoolean(params, "showNameTag");
+        boolean showNameTag = showNameOpt == null || showNameOpt;
+        double x = params.get("x").getAsDouble();
+        double y = params.get("y").getAsDouble();
+        double z = params.get("z").getAsDouble();
+        float yaw = params.has("yaw") && !params.get("yaw").isJsonNull() ? params.get("yaw").getAsFloat() : 0.0f;
+        float pitch = params.has("pitch") && !params.get("pitch").isJsonNull() ? params.get("pitch").getAsFloat() : 0.0f;
+        Float headYaw = params.has("headYaw") && !params.get("headYaw").isJsonNull() ? params.get("headYaw").getAsFloat() : null;
+        String pose = getOptionalString(params, "pose");
+        String pngBase64 = getOptionalString(params, "pngBase64");
+        String model = getOptionalString(params, "model");
+        String capeBase64 = getOptionalString(params, "capeBase64");
+        JsonObject equipment = params.has("equipment") && params.get("equipment").isJsonObject()
+                ? params.getAsJsonObject("equipment") : null;
+        JsonObject rig = params.has("rig") && params.get("rig").isJsonObject()
+                ? params.getAsJsonObject("rig") : null;
+
+        try {
+            LensNpcEntity npc = LensNpcManager.spawnNpc(
+                    client, id, name, showNameTag, x, y, z, yaw, pitch, headYaw,
+                    pose, pngBase64, model, capeBase64, equipment, rig
+            );
+            JsonObject res = new JsonObject();
+            res.addProperty("id", npc.getNpcId());
+            res.addProperty("entityId", npc.getId());
+            res.addProperty("x", npc.getX());
+            res.addProperty("y", npc.getY());
+            res.addProperty("z", npc.getZ());
+            return res;
+        } catch (IOException e) {
+            throw new RuntimeException("Failed to spawn NPC with skin: " + e.getMessage(), e);
+        }
+    }
+
+    private JsonObject handleUpdateNpc(Minecraft client, JsonObject params) {
+        String id = getOptionalString(params, "id");
+        if (id == null || id.isBlank()) {
+            throw new IllegalArgumentException("update_npc requires non-empty id");
+        }
+        Double x = getOptionalDouble(params, "x");
+        Double y = getOptionalDouble(params, "y");
+        Double z = getOptionalDouble(params, "z");
+        Float yaw = getOptionalFloat(params, "yaw");
+        Float pitch = getOptionalFloat(params, "pitch");
+        Float headYaw = getOptionalFloat(params, "headYaw");
+        Vec3 lookAt = null;
+        if (params.has("lookAt") && params.get("lookAt").isJsonObject()) {
+            JsonObject la = params.getAsJsonObject("lookAt");
+            lookAt = new Vec3(la.get("x").getAsDouble(), la.get("y").getAsDouble(), la.get("z").getAsDouble());
+        }
+        long durationMs = params.has("durationMs") && !params.get("durationMs").isJsonNull()
+                ? params.get("durationMs").getAsLong() : 0L;
+        String easing = getOptionalString(params, "easing");
+        String pose = getOptionalString(params, "pose");
+        String name = getOptionalString(params, "name");
+        Boolean showNameTag = getOptionalBoolean(params, "showNameTag");
+        JsonObject equipment = params.has("equipment") && params.get("equipment").isJsonObject()
+                ? params.getAsJsonObject("equipment") : null;
+        String swingArm = getOptionalString(params, "swingArm");
+
+        LensNpcEntity npc = LensNpcManager.updateNpc(
+                client, id, x, y, z, yaw, pitch, headYaw, lookAt,
+                durationMs, easing, pose, name, showNameTag, equipment, swingArm
+        );
+        JsonObject res = new JsonObject();
+        res.addProperty("id", npc.getNpcId());
+        res.addProperty("entityId", npc.getId());
+        res.addProperty("x", npc.getX());
+        res.addProperty("y", npc.getY());
+        res.addProperty("z", npc.getZ());
+        return res;
+    }
+
+    private JsonObject handleRemoveNpc(Minecraft client, JsonObject params) {
+        String id = getOptionalString(params, "id");
+        int removed = LensNpcManager.removeNpc(client, id);
+        JsonObject res = new JsonObject();
+        res.addProperty("removed", removed);
+        return res;
+    }
+
+    private JsonObject handleSetRig(JsonObject params) {
+        String target = getOptionalString(params, "target");
+        if (target == null || target.isBlank()) target = "self";
+        LensRigManager.setRigFromJson(target, params);
+        JsonObject res = new JsonObject();
+        res.addProperty("applied", true);
+        res.addProperty("target", target);
+        String preset = getOptionalString(params, "preset");
+        if (preset != null) {
+            res.addProperty("preset", preset);
+        }
+        return res;
+    }
+
+    private JsonObject handleClearRig(JsonObject params) {
+        String target = getOptionalString(params, "target");
+        int cleared = LensRigManager.clearRig(target);
+        JsonObject res = new JsonObject();
+        res.addProperty("cleared", cleared);
+        return res;
+    }
+
+    private static String getOptionalString(JsonObject obj, String key) {
+        JsonElement el = obj.get(key);
+        return (el != null && !el.isJsonNull()) ? el.getAsString() : null;
+    }
+
+    private static Boolean getOptionalBoolean(JsonObject obj, String key) {
+        JsonElement el = obj.get(key);
+        return (el != null && !el.isJsonNull()) ? el.getAsBoolean() : null;
+    }
+
+    private static Double getOptionalDouble(JsonObject obj, String key) {
+        JsonElement el = obj.get(key);
+        return (el != null && !el.isJsonNull()) ? el.getAsDouble() : null;
+    }
+
+    private static Float getOptionalFloat(JsonObject obj, String key) {
+        JsonElement el = obj.get(key);
+        return (el != null && !el.isJsonNull()) ? el.getAsFloat() : null;
     }
 
     private static JsonObject videoStatsToJson(LensVideoRecorder.FinishStats stats) {

@@ -19,7 +19,15 @@ import {
   renderShowcaseCard,
   renderSlotOverlay,
 } from "@spyglass/imaging";
-import { CaptureRegionSchema, ClientState } from "@spyglass/protocol";
+import {
+  CaptureRegionSchema,
+  ClientState,
+  NpcEquipmentSchema,
+  NpcPoseSchema,
+  RigBonesSchema,
+  RigPresetSchema,
+  SkinModelSchema,
+} from "@spyglass/protocol";
 import {
   DEFAULT_MC_VERSION,
   ensureLensJar,
@@ -31,6 +39,7 @@ import {
   ProvisionLoaderResult,
   provisionShowcaseMods,
   resolveShaderPack,
+  resolveSkinSpec,
   SpyglassLoader,
 } from "@spyglass/runtime";
 import { ManagedPaperServer } from "@spyglass/server";
@@ -191,6 +200,89 @@ const INTERACTIVE_ACTION_SCHEMAS = [
     type: z.literal("build_studio"),
     preset: z.enum(["pedestal", "plaza", "dark_void"]).default("pedestal"),
     center: Vec3Schema.default({ x: 0, y: -60, z: 3 }),
+  }),
+  z.object({
+    type: z.literal("set_skin"),
+    target: z.string().min(1).default("self"),
+    skin: z.string().min(1),
+    model: SkinModelSchema.optional(),
+    cape: z.string().min(1).optional(),
+    displayName: z.string().optional(),
+    showNameTag: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal("clear_skin"),
+    target: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal("set_name"),
+    target: z.string().min(1).default("self"),
+    displayName: z.string().optional(),
+    showNameTag: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal("spawn_npc"),
+    id: z.string().min(1),
+    name: z.string().optional(),
+    showNameTag: z.boolean().default(true),
+    x: z.number(),
+    y: z.number(),
+    z: z.number(),
+    yaw: z.number().default(0),
+    pitch: z.number().default(0),
+    headYaw: z.number().optional(),
+    pose: NpcPoseSchema.default("standing"),
+    skin: z.string().min(1).optional(),
+    skinModel: SkinModelSchema.optional(),
+    cape: z.string().min(1).optional(),
+    equipment: NpcEquipmentSchema.optional(),
+    rig: z
+      .object({
+        preset: RigPresetSchema.optional(),
+        mode: z.enum(["set", "add"]).default("set"),
+        durationMs: z.number().int().min(0).max(60_000).default(0),
+        easing: z.enum(["linear", "ease_in_out", "ease_out"]).default("ease_in_out"),
+        loop: z.boolean().default(true),
+        bones: RigBonesSchema.optional(),
+      })
+      .optional(),
+  }),
+  z.object({
+    type: z.literal("update_npc"),
+    id: z.string().min(1),
+    x: z.number().optional(),
+    y: z.number().optional(),
+    z: z.number().optional(),
+    yaw: z.number().optional(),
+    pitch: z.number().optional(),
+    headYaw: z.number().optional(),
+    lookAt: Vec3Schema.optional(),
+    durationMs: z.number().int().min(0).max(60_000).default(0),
+    easing: z.enum(["linear", "ease_in_out", "ease_out"]).default("ease_in_out"),
+    pose: NpcPoseSchema.optional(),
+    name: z.string().optional(),
+    showNameTag: z.boolean().optional(),
+    equipment: NpcEquipmentSchema.optional(),
+    swingArm: z.enum(["main", "off"]).optional(),
+    wait: z.boolean().default(false),
+  }),
+  z.object({
+    type: z.literal("remove_npc"),
+    id: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal("rig"),
+    target: z.string().min(1).default("self"),
+    preset: RigPresetSchema.optional(),
+    mode: z.enum(["set", "add"]).default("set"),
+    durationMs: z.number().int().min(0).max(60_000).default(0),
+    easing: z.enum(["linear", "ease_in_out", "ease_out"]).default("ease_in_out"),
+    loop: z.boolean().default(true),
+    bones: RigBonesSchema.optional(),
+  }),
+  z.object({
+    type: z.literal("clear_rig"),
+    target: z.string().optional(),
   }),
 ] as const;
 
@@ -381,6 +473,11 @@ export interface StartSessionOptions {
   worldType?: "flat" | "normal";
   opPlayer?: boolean;
   username?: string;
+  skin?: string;
+  skinModel?: "classic" | "slim";
+  cape?: string;
+  displayName?: string;
+  showNameTag?: boolean;
   instanceName?: string;
   profile?: "verify" | "showcase";
   shaders?: boolean;
@@ -708,6 +805,7 @@ export class SpyglassSessionManager {
             this.server.sendCommand(`op ${this.username}`);
           }
           await this.client.rpc.call("wait_ready", { settleFrames: 4, timeoutMs: 20_000 }, 25_000);
+          await this.applyInitialAppearance(opts);
 
           return {
             status: "ready",
@@ -757,6 +855,7 @@ export class SpyglassSessionManager {
           65_000,
         );
         await this.client.rpc.call("wait_ready", { settleFrames: 4, timeoutMs: 25_000 }, 30_000);
+        await this.applyInitialAppearance(opts);
 
         return {
           status: "ready",
@@ -1090,6 +1189,124 @@ export class SpyglassSessionManager {
         await new Promise((r) => setTimeout(r, 350));
         break;
       }
+      case "set_skin": {
+        const resolved = await resolveSkinSpec(action.skin, {
+          model: action.model,
+          cape: action.cape,
+          paths: this.env?.paths ?? getSpyglassPaths(),
+        });
+        await client.rpc.call("set_skin", {
+          target: action.target,
+          pngBase64: resolved.pngBase64,
+          model: resolved.model,
+          capeBase64: resolved.capeBase64,
+          displayName: action.displayName,
+          showNameTag: action.showNameTag,
+        });
+        break;
+      }
+      case "clear_skin":
+        await client.rpc.call("clear_skin", { target: action.target });
+        break;
+      case "set_name":
+        await client.rpc.call("set_name", {
+          target: action.target,
+          displayName: action.displayName,
+          showNameTag: action.showNameTag,
+        });
+        break;
+      case "spawn_npc": {
+        const resolved = action.skin
+          ? await resolveSkinSpec(action.skin, {
+              model: action.skinModel,
+              cape: action.cape,
+              paths: this.env?.paths ?? getSpyglassPaths(),
+            })
+          : undefined;
+        await client.rpc.call("spawn_npc", {
+          id: action.id,
+          name: action.name,
+          showNameTag: action.showNameTag,
+          x: action.x,
+          y: action.y,
+          z: action.z,
+          yaw: action.yaw,
+          pitch: action.pitch,
+          headYaw: action.headYaw,
+          pose: action.pose,
+          pngBase64: resolved?.pngBase64,
+          model: resolved?.model ?? action.skinModel ?? "classic",
+          capeBase64: resolved?.capeBase64,
+          equipment: action.equipment,
+          rig: action.rig,
+        });
+        break;
+      }
+      case "update_npc": {
+        await client.rpc.call("update_npc", {
+          id: action.id,
+          x: action.x,
+          y: action.y,
+          z: action.z,
+          yaw: action.yaw,
+          pitch: action.pitch,
+          headYaw: action.headYaw,
+          lookAt: action.lookAt,
+          durationMs: action.durationMs,
+          easing: action.easing,
+          pose: action.pose,
+          name: action.name,
+          showNameTag: action.showNameTag,
+          equipment: action.equipment,
+          swingArm: action.swingArm,
+        });
+        if (action.wait && action.durationMs > 0) {
+          await new Promise((r) => setTimeout(r, action.durationMs));
+        }
+        break;
+      }
+      case "remove_npc":
+        await client.rpc.call("remove_npc", { id: action.id });
+        break;
+      case "rig":
+        await client.rpc.call("set_rig", {
+          target: action.target,
+          preset: action.preset,
+          mode: action.mode,
+          durationMs: action.durationMs,
+          easing: action.easing,
+          loop: action.loop,
+          bones: action.bones,
+        });
+        break;
+      case "clear_rig":
+        await client.rpc.call("clear_rig", { target: action.target });
+        break;
+    }
+  }
+
+  private async applyInitialAppearance(opts: StartSessionOptions): Promise<void> {
+    if (!this.client) return;
+    if (opts.skin) {
+      const resolved = await resolveSkinSpec(opts.skin, {
+        model: opts.skinModel,
+        cape: opts.cape,
+        paths: this.env?.paths ?? getSpyglassPaths(),
+      });
+      await this.client.rpc.call("set_skin", {
+        target: "self",
+        pngBase64: resolved.pngBase64,
+        model: resolved.model,
+        capeBase64: resolved.capeBase64,
+        displayName: opts.displayName,
+        showNameTag: opts.showNameTag,
+      });
+    } else if (opts.displayName !== undefined || opts.showNameTag !== undefined) {
+      await this.client.rpc.call("set_name", {
+        target: "self",
+        displayName: opts.displayName,
+        showNameTag: opts.showNameTag,
+      });
     }
   }
 

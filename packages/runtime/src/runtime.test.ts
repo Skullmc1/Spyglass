@@ -22,6 +22,7 @@ import {
   registerManagedProcess,
   resolveLensTargetVersion,
   resolveNeoForgeArgs,
+  resolveSkinSpec,
   stopAllTrackedProcesses,
 } from "./index.js";
 
@@ -194,6 +195,27 @@ describe("@spyglass/runtime", () => {
       } catch {
         // already reaped
       }
+      await fsp.rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("generates and resolves preset skins, capes, and local PNG skin files", async () => {
+    const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "spyglass-skins-"));
+    try {
+      const knight = await resolveSkinSpec("preset:knight", { cape: "preset:royal" });
+      expect(knight.source).toBe("preset");
+      expect(knight.model).toBe("classic");
+      const pngBuf = Buffer.from(knight.pngBase64, "base64");
+      expect(pngBuf.subarray(0, 4)).toEqual(Buffer.from([137, 80, 78, 71]));
+      expect(knight.capeBase64).toBeTruthy();
+
+      const localPath = path.join(tmpRoot, "custom.png");
+      await fsp.writeFile(localPath, pngBuf);
+      const fromFile = await resolveSkinSpec(localPath, { model: "slim" });
+      expect(fromFile.source).toBe("file");
+      expect(fromFile.model).toBe("slim");
+      expect(fromFile.pngBase64).toBe(knight.pngBase64);
+    } finally {
       await fsp.rm(tmpRoot, { recursive: true, force: true });
     }
   });

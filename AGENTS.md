@@ -129,6 +129,14 @@ Supported `actions` entries:
 | `record_clip` | `name, actions: [...], mode?: "realtime"\|"step", fps?, format?, maxWidth?, hideHud?, hideHand?, region?: "full"\|"gui", leadInFrames?, framesPerStep?, holdEndFrames?` | Record a live real-time 30–60 FPS action stream (`mode: "realtime"`) or step-frame GUI clip into MP4/WebP/GIF |
 | `compose_video` | `name, segments: [{clip, title?, subtitle?, badge?, speed?, trimStartSec?, trimEndSec?, transition?}], intro?, outro?, audioPath?, audioVolume?, width?, height?, fps?, transition?, format?` | Stitch multiple clips into a polished multi-scene trailer with `xfade` crossfades, title cards, lower-third captions, speed ramps & optional soundtrack |
 | `compare_card` | `name, left, right, mode?: "split"\|"side_by_side", splitRatio?, leftLabel?, rightLabel?, title?, subtitle?, backdrop?, maxWidth?` | Render a split-screen or side-by-side comparison showcase card from two captures or PNG file paths |
+| `set_skin` | `target?: "self"\|"<name>"\|"npc:<id>", skin: "<path>\|player:<user>\|url:...\|preset:knight\|mage\|merchant\|cyber\|royal\|explorer", model?: "classic"\|"slim", cape?, displayName?, showNameTag?` | Apply a custom skin, cape, and/or nametag offline to the main player, another player, or an NPC |
+| `clear_skin` | `target?` | Remove skin/name override(s) |
+| `set_name` | `target?, displayName?, showNameTag?` | Rename or hide/show the nametag on any player or NPC |
+| `spawn_npc` | `id, name?, showNameTag?, x, y, z, yaw?, pitch?, headYaw?, pose?, skin?, skinModel?, cape?, equipment?: {mainHand,offHand,head,chest,legs,feet}, rig?` | Spawn a lightweight client-side rigged NPC actor (zero extra JVM overhead) |
+| `update_npc` | `id, x?, y?, z?, yaw?, pitch?, headYaw?, lookAt?, durationMs?, easing?, pose?, name?, showNameTag?, equipment?, swingArm?: "main"\|"off", wait?` | Move (with smooth walk cycle), re-equip, re-pose, or animate an existing NPC |
+| `remove_npc` | `id?` | Remove a specific NPC or all NPCs |
+| `rig` | `target?: "self"\|"<name>"\|"npc:<id>", preset?: "wave"\|"point"\|"salute"\|"cheer"\|"sit"\|"combat_stance"\|"idle_breathe"\|"crossed_arms"\|"bow"\|"t_pose"\|"dab", mode?: "set"\|"add", durationMs?, easing?, loop?, bones?: {head,body,rightArm,leftArm,rightLeg,leftLeg}` | Pose or smoothly animate skeletal limbs (degrees) on any player or NPC (armor & held items follow automatically) |
+| `clear_rig` | `target?` | Clear skeletal rig override(s) and return to vanilla animation |
 | `capture` | `name, region?, padding?, hideHud?, hideHand?, hoverSlots?, hoverShift?, overlay?: "none"\|"slot_indices", checkMissingTextures?, showcaseCard?` | Capture a PNG (`full`, `gui`, `chat`, `scoreboard`, `hotbar`, `title`, `actionbar`), optional `slot_indices` overlay, optional `hoverSlots` contact sheet (with optional `hoverShift: true`), and/or optional `showcaseCard` |
 
 #### `spyglass_inspect`

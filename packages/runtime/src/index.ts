@@ -9,5 +9,6 @@ export * from "./lens-rpc.js";
 export * from "./lens-jar.js";
 export * from "./client-launcher.js";
 export * from "./process-registry.js";
+export * from "./skins.js";
 export * from "./showcase-mods.js";
 export * from "./doctor.js";
