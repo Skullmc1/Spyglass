@@ -330,7 +330,7 @@ export class ManagedMinecraftClient {
       `-Dorg.lwjgl.system.SharedLibraryExtractPath=${path.join(nativesDir, "lwjgl")}`,
       `-Dio.netty.native.workdir=${path.join(nativesDir, "netty")}`,
       `-Dminecraft.launcher.brand=Spyglass`,
-      `-Dminecraft.launcher.version=0.4.1`,
+      `-Dminecraft.launcher.version=0.5.0`,
       `-Dspyglass.rpc.port=${this.rpcPort}`,
       `-Dspyglass.background=${background ? "true" : "false"}`,
       `-Dspyglass.parentPid=${process.pid}`,

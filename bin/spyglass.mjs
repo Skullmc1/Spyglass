@@ -1898,7 +1898,7 @@ import os3 from "node:os";
 import path3 from "node:path";
 var DEFAULT_MC_VERSION = "26.3";
 var SPYGLASS_GITHUB_REPO = "Skullmc1/Spyglass";
-var DEFAULT_LENS_RELEASE_TAG = "v0.4.1";
+var DEFAULT_LENS_RELEASE_TAG = "v0.5.0";
 var MIN_JAVA_MAJOR = 25;
 function resolveLensTargetVersion(mcVersion) {
   const parts = mcVersion.split(".").map((n) => Number.parseInt(n, 10));
@@ -3390,7 +3390,7 @@ var ManagedMinecraftClient = class _ManagedMinecraftClient {
       `-Dorg.lwjgl.system.SharedLibraryExtractPath=${path13.join(nativesDir, "lwjgl")}`,
       `-Dio.netty.native.workdir=${path13.join(nativesDir, "netty")}`,
       `-Dminecraft.launcher.brand=Spyglass`,
-      `-Dminecraft.launcher.version=0.4.1`,
+      `-Dminecraft.launcher.version=0.5.0`,
       `-Dspyglass.rpc.port=${this.rpcPort}`,
       `-Dspyglass.background=${background ? "true" : "false"}`,
       `-Dspyglass.parentPid=${process.pid}`
@@ -6954,7 +6954,7 @@ import { z as z5 } from "zod";
 function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
   const server = new McpServer({
     name: "spyglass",
-    version: "0.4.1"
+    version: "0.5.0"
   });
   server.tool("spyglass_session", "Start, deploy/reload, check status, or stop a local Minecraft (26.3 or 1.21.x) visual verification session (Paper plugins, Fabric mods, or NeoForge mods). Runs invisibly in the background by default (set visible=true to show the window). Always call action='stop' when done; idle sessions also auto-stop after 3 minutes.", {
     action: z5.enum(["start", "deploy", "reload", "status", "stop"]),

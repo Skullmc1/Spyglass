@@ -6,7 +6,7 @@ import org.slf4j.LoggerFactory;
 
 public final class LensBootstrap {
     public static final String MOD_ID = "spyglass-lens";
-    public static final String MOD_VERSION = "0.4.0";
+    public static final String MOD_VERSION = "0.5.0";
     public static final String PROTOCOL_VERSION = "0.1.0";
     public static final Logger LOGGER = LoggerFactory.getLogger("SpyglassLens");
 
