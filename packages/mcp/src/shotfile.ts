@@ -9,6 +9,7 @@ import {
   CapturedArtifact,
   ExtraPlayerConfigSchema,
   RecordedClip,
+  RunAction,
   RunActionSchema,
   SpyglassSessionManager,
 } from "./session.js";
@@ -27,14 +28,54 @@ export const SceneAssertSchema = z.object({
     .optional(),
 });
 
-export const SceneSchema = z.object({
+export type SceneAssertConfig = z.infer<typeof SceneAssertSchema>;
+
+export interface SceneConfig {
+  name: string;
+  op?: boolean;
+  actions: RunAction[];
+  assert?: SceneAssertConfig;
+}
+
+export const SceneSchema: z.ZodType<SceneConfig, z.ZodTypeDef, unknown> = z.object({
   name: z.string().min(1),
   op: z.boolean().optional(),
   actions: z.array(RunActionSchema).min(1),
   assert: SceneAssertSchema.optional(),
 });
 
-export const ShotfileSchema = z
+export interface ShotfileConfig {
+  mcVersion: string;
+  loader: "paper" | "fabric" | "neoforge";
+  mode?: "auto" | "singleplayer" | "server";
+  players?: Array<z.output<typeof ExtraPlayerConfigSchema>>;
+  profile: "verify" | "showcase";
+  shaders: boolean;
+  shaderPack?: string;
+  resourcePacks: string[];
+  plugin?: string;
+  extraPlugins: string[];
+  mod?: string;
+  mods: string[];
+  worldName: string;
+  worldType: "flat" | "normal";
+  worldPath?: string;
+  width?: number;
+  height?: number;
+  username?: string;
+  skin?: string;
+  skinModel?: "classic" | "slim";
+  cape?: string;
+  displayName?: string;
+  showNameTag?: boolean;
+  visible?: boolean;
+  outputDir: string;
+  baselinesDir: string;
+  resetWorld: boolean;
+  scenes: SceneConfig[];
+}
+
+export const ShotfileSchema: z.ZodType<ShotfileConfig, z.ZodTypeDef, unknown> = z
   .object({
     mcVersion: z.string().default(DEFAULT_MC_VERSION),
     loader: z.enum(["paper", "fabric", "neoforge"]).default("paper"),
@@ -50,6 +91,7 @@ export const ShotfileSchema = z
     mods: z.array(z.string()).default([]),
     worldName: z.string().min(1).default("spyglass_test"),
     worldType: z.enum(["flat", "normal"]).default("flat"),
+    worldPath: z.string().min(1).optional(),
     width: z.number().int().min(320).max(3840).optional(),
     height: z.number().int().min(240).max(2160).optional(),
     username: z.string().min(1).max(16).optional(),
@@ -73,7 +115,6 @@ export const ShotfileSchema = z
       });
     }
   });
-export type ShotfileConfig = z.infer<typeof ShotfileSchema>;
 
 export interface CaptureBaselineResult {
   captureName: string;
@@ -172,6 +213,7 @@ export async function runShotfile(
         resetWorld: config.resetWorld,
         worldName: config.worldName,
         worldType: config.worldType,
+        worldPath: config.worldPath ? path.resolve(baseDir, config.worldPath) : undefined,
         width: config.width,
         height: config.height,
         username: config.username,

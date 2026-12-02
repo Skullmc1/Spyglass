@@ -360,6 +360,14 @@ export const SetNameResultSchema = z.object({
   target: z.string(),
 });
 
+export const RigKeyframeSchema = z.object({
+  atMs: z.number().int().min(0).max(300_000),
+  preset: RigPresetSchema.optional(),
+  bones: RigBonesSchema.optional(),
+  easing: z.enum(["linear", "ease_in_out", "ease_out"]).default("ease_in_out"),
+});
+export type RigKeyframe = z.infer<typeof RigKeyframeSchema>;
+
 export const SetRigParamsSchema = z.object({
   target: z.string().min(1).default("self"),
   preset: RigPresetSchema.optional(),
@@ -368,6 +376,7 @@ export const SetRigParamsSchema = z.object({
   easing: z.enum(["linear", "ease_in_out", "ease_out"]).default("ease_in_out"),
   loop: z.boolean().default(true),
   bones: RigBonesSchema.optional(),
+  keyframes: z.array(RigKeyframeSchema).min(2).optional(),
 });
 export const SetRigResultSchema = z.object({
   applied: z.boolean(),
@@ -471,6 +480,64 @@ export const PlayerControlResultSchema = z.object({
   pitch: z.number(),
 });
 
+export const FollowCameraParamsSchema = z.object({
+  target: z.string().min(1).default("self"),
+  mode: z.enum(["offset", "over_shoulder", "orbit"]).default("over_shoulder"),
+  offset: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional(),
+  distance: z.number().positive().default(4.2),
+  heightOffset: z.number().default(1.7),
+  shoulderOffset: z.number().default(0.65),
+  orbitSpeedDegPerSec: z.number().default(45),
+  startAngleDeg: z.number().default(0),
+  lookAtOffset: z
+    .object({
+      x: z.number().default(0),
+      y: z.number().default(1.25),
+      z: z.number().default(0),
+    })
+    .optional(),
+  smoothing: z.number().min(0).max(1).default(0.22),
+  fov: z.number().min(20).max(110).optional(),
+  roll: z.number().min(-180).max(180).default(0),
+  hideHand: z.boolean().default(true),
+});
+export const FollowCameraResultSchema = z.object({
+  active: z.boolean(),
+  target: z.string(),
+  mode: z.string(),
+});
+
+export const SpawnParticleParamsSchema = z.object({
+  particle: z.string().min(1),
+  x: z.number(),
+  y: z.number(),
+  z: z.number(),
+  count: z.number().int().min(1).max(500).default(20),
+  spreadX: z.number().min(0).default(0.4),
+  spreadY: z.number().min(0).default(0.4),
+  spreadZ: z.number().min(0).default(0.4),
+  speed: z.number().min(0).default(0.05),
+  color: z.string().optional(),
+  scale: z.number().positive().default(1.0),
+});
+export const SpawnParticleResultSchema = z.object({
+  spawned: z.number().int().nonnegative(),
+  particle: z.string(),
+});
+
+export const PlaySoundParamsSchema = z.object({
+  sound: z.string().min(1),
+  x: z.number().optional(),
+  y: z.number().optional(),
+  z: z.number().optional(),
+  volume: z.number().min(0).max(10).default(1.0),
+  pitch: z.number().min(0.1).max(4.0).default(1.0),
+});
+export const PlaySoundResultSchema = z.object({
+  played: z.boolean(),
+  sound: z.string(),
+});
+
 export const LensMethodMap = {
   ping: { params: PingParamsSchema, result: PingResultSchema },
   connect: { params: ConnectParamsSchema, result: ConnectResultSchema },
@@ -489,6 +556,7 @@ export const LensMethodMap = {
   clear_hover: { params: ClearHoverParamsSchema, result: ClearHoverResultSchema },
   close_screen: { params: CloseScreenParamsSchema, result: CloseScreenResultSchema },
   set_camera: { params: SetCameraParamsSchema, result: SetCameraResultSchema },
+  follow_camera: { params: FollowCameraParamsSchema, result: FollowCameraResultSchema },
   reset_camera: { params: ResetCameraParamsSchema, result: ResetCameraResultSchema },
   use_item: { params: UseItemParamsSchema, result: UseItemResultSchema },
   interact_block: { params: InteractBlockParamsSchema, result: InteractBlockResultSchema },
@@ -505,6 +573,8 @@ export const LensMethodMap = {
   set_rig: { params: SetRigParamsSchema, result: SetRigResultSchema },
   clear_rig: { params: ClearRigParamsSchema, result: ClearRigResultSchema },
   player_control: { params: PlayerControlParamsSchema, result: PlayerControlResultSchema },
+  spawn_particle: { params: SpawnParticleParamsSchema, result: SpawnParticleResultSchema },
+  play_sound: { params: PlaySoundParamsSchema, result: PlaySoundResultSchema },
 } as const;
 
 export type LensMethod = keyof typeof LensMethodMap;

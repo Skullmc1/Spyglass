@@ -134,6 +134,81 @@ describe("@spyglass/mcp", () => {
       },
       { type: "capture", actor: "bob", name: "bob_pov", region: "full" },
       { type: "remove_player", id: "bob" },
+      {
+        type: "follow_camera",
+        actor: "bob",
+        target: "main",
+        mode: "over_shoulder",
+        distance: 4.5,
+        heightOffset: 1.8,
+        shoulderOffset: 0.7,
+        smoothing: 0.2,
+        fov: 52,
+      },
+      {
+        type: "rig",
+        target: "npc:guard_1",
+        loop: true,
+        keyframes: [
+          { atMs: 0, preset: "salute" },
+          { atMs: 600, preset: "combat_stance", easing: "ease_in_out" },
+          { atMs: 1200, preset: "cheer", bones: { head: { pitch: -15 } } },
+        ],
+      },
+      {
+        type: "spawn_particle",
+        particle: "dust",
+        x: 0,
+        y: -58,
+        z: 2,
+        count: 40,
+        color: "#ff6600",
+        scale: 1.5,
+      },
+      {
+        type: "play_sound",
+        sound: "minecraft:entity.player.levelup",
+        volume: 0.8,
+        pitch: 1.2,
+      },
+      {
+        type: "load_structure",
+        path: "structures/arena.nbt",
+        x: 0,
+        y: -60,
+        z: 0,
+        rotation: "CLOCKWISE_90",
+      },
+      {
+        type: "record_multicam",
+        name: "boss_battle_multicam",
+        fps: 30,
+        format: "mp4",
+        cameras: [
+          { actor: "main", name: "hero_pov", hideHud: true },
+          {
+            actor: "bob",
+            name: "drone_cam",
+            hideHud: true,
+            followCamera: { target: "main", mode: "orbit", distance: 5.0, orbitSpeedDegPerSec: 60 },
+          },
+        ],
+        actions: [
+          {
+            type: "parallel",
+            tracks: [
+              { actor: "main", steps: [{ type: "move_to", x: 0, z: 4, sprint: true }] },
+            ],
+          },
+          { type: "spawn_particle", particle: "flame", x: 0, y: -58, z: 4, count: 30 },
+        ],
+        autoCut: {
+          enabled: true,
+          switchEverySec: 1.5,
+          transition: "fade",
+          intro: { title: "Director 2.0", subtitle: "Multi-Camera Cut" },
+        },
+      },
     ];
     for (const a of actions) {
       expect(() => RunActionSchema.parse(a)).not.toThrow();

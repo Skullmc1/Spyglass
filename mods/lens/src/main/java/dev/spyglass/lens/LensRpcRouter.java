@@ -26,6 +26,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 import net.minecraft.SharedConstants;
@@ -47,15 +48,22 @@ import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.input.MouseButtonInfo;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
+import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.particles.DustParticleOptions;
+import net.minecraft.core.particles.ParticleOptions;
+import net.minecraft.core.particles.ParticleType;
+import net.minecraft.core.particles.SimpleParticleType;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
@@ -116,6 +124,7 @@ public final class LensRpcRouter {
             case "clear_hover" -> runOnClient(client -> handleClearHover());
             case "close_screen" -> runOnClient(this::handleCloseScreen);
             case "set_camera" -> runOnClient(client -> handleSetCamera(params));
+            case "follow_camera" -> runOnClient(client -> handleFollowCamera(client, params));
             case "reset_camera" -> runOnClient(client -> handleResetCamera());
             case "use_item" -> runOnClient(client -> handleUseItem(client, params));
             case "interact_block" -> runOnClient(client -> handleInteractBlock(client, params));
@@ -132,6 +141,8 @@ public final class LensRpcRouter {
             case "set_rig" -> runOnClient(client -> handleSetRig(params));
             case "clear_rig" -> runOnClient(client -> handleClearRig(params));
             case "player_control" -> handlePlayerControl(params);
+            case "spawn_particle" -> runOnClient(client -> handleSpawnParticle(client, params));
+            case "play_sound" -> runOnClient(client -> handlePlaySound(client, params));
             default -> CompletableFuture.failedFuture(
                     new LensWebSocketServer.LensRpcException("METHOD_NOT_FOUND", "Unknown method: " + method)
             );
@@ -167,6 +178,7 @@ public final class LensRpcRouter {
         LensNpcManager.clearAll(client);
         LensRigManager.clearRig(null);
         LensPlayerController.clear();
+        LensCamera.reset();
         eventSink.accept("disconnected", new JsonObject());
     }
 
@@ -1845,6 +1857,195 @@ public final class LensRpcRouter {
             }
         });
         return out;
+    }
+
+    private JsonObject handleFollowCamera(Minecraft client, JsonObject params) {
+        String target = getOptionalString(params, "target");
+        if (target == null || target.isBlank()) target = "self";
+        String mode = getOptionalString(params, "mode");
+        if (mode == null || mode.isBlank()) mode = "over_shoulder";
+        double offX = 0.0, offY = 2.0, offZ = -4.0;
+        if (params.has("offset") && params.get("offset").isJsonObject()) {
+            JsonObject off = params.getAsJsonObject("offset");
+            if (off.has("x")) offX = off.get("x").getAsDouble();
+            if (off.has("y")) offY = off.get("y").getAsDouble();
+            if (off.has("z")) offZ = off.get("z").getAsDouble();
+        }
+        double distance = params.has("distance") && !params.get("distance").isJsonNull()
+                ? params.get("distance").getAsDouble() : 4.2;
+        double heightOffset = params.has("heightOffset") && !params.get("heightOffset").isJsonNull()
+                ? params.get("heightOffset").getAsDouble() : 1.7;
+        double shoulderOffset = params.has("shoulderOffset") && !params.get("shoulderOffset").isJsonNull()
+                ? params.get("shoulderOffset").getAsDouble() : 0.65;
+        double orbitSpeed = params.has("orbitSpeedDegPerSec") && !params.get("orbitSpeedDegPerSec").isJsonNull()
+                ? params.get("orbitSpeedDegPerSec").getAsDouble() : 45.0;
+        double startAngle = params.has("startAngleDeg") && !params.get("startAngleDeg").isJsonNull()
+                ? params.get("startAngleDeg").getAsDouble() : 0.0;
+        double lookOffX = 0.0, lookOffY = 1.25, lookOffZ = 0.0;
+        if (params.has("lookAtOffset") && params.get("lookAtOffset").isJsonObject()) {
+            JsonObject lo = params.getAsJsonObject("lookAtOffset");
+            if (lo.has("x")) lookOffX = lo.get("x").getAsDouble();
+            if (lo.has("y")) lookOffY = lo.get("y").getAsDouble();
+            if (lo.has("z")) lookOffZ = lo.get("z").getAsDouble();
+        }
+        double smoothing = params.has("smoothing") && !params.get("smoothing").isJsonNull()
+                ? params.get("smoothing").getAsDouble() : 0.22;
+        float roll = params.has("roll") && !params.get("roll").isJsonNull()
+                ? params.get("roll").getAsFloat() : 0.0f;
+        Float fov = getOptionalFloat(params, "fov");
+        boolean hideHand = !params.has("hideHand") || params.get("hideHand").isJsonNull()
+                || params.get("hideHand").getAsBoolean();
+
+        LensCamera.startFollow(
+                target, mode, offX, offY, offZ,
+                distance, heightOffset, shoulderOffset,
+                orbitSpeed, startAngle,
+                lookOffX, lookOffY, lookOffZ,
+                smoothing, roll, fov, hideHand
+        );
+        updateFollowCamera(client, 1.0f);
+
+        JsonObject res = new JsonObject();
+        res.addProperty("active", true);
+        res.addProperty("target", target);
+        res.addProperty("mode", mode);
+        return res;
+    }
+
+    public static void updateFollowCamera(Minecraft client, float partialTick) {
+        if (client == null || client.level == null || !LensCamera.isFollowActive()) return;
+        Entity targetEntity = resolveActorEntity(client, LensCamera.getFollowTarget());
+        if (targetEntity == null) return;
+        Vec3 pos = targetEntity.getPosition(partialTick);
+        float yaw = targetEntity.getViewYRot(partialTick);
+        LensCamera.updateFollowPose(pos.x, pos.y, pos.z, yaw);
+    }
+
+    private static Entity resolveActorEntity(Minecraft client, String target) {
+        if (target == null || target.isBlank() || "self".equalsIgnoreCase(target)) {
+            return client.player;
+        }
+        String norm = target.trim().toLowerCase(Locale.ROOT);
+        if (norm.startsWith("npc:")) {
+            return LensNpcManager.getNpc(norm.substring(4));
+        }
+        LensNpcEntity directNpc = LensNpcManager.getNpc(norm);
+        if (directNpc != null) return directNpc;
+        if (client.level != null) {
+            for (AbstractClientPlayer p : client.level.players()) {
+                String pname = p.getGameProfile().name();
+                if (pname != null && pname.equalsIgnoreCase(norm)) {
+                    return p;
+                }
+            }
+        }
+        return client.player;
+    }
+
+    private JsonObject handleSpawnParticle(Minecraft client, JsonObject params) {
+        if (client.level == null) {
+            throw new IllegalStateException("Cannot spawn particles: not in a world");
+        }
+        String rawId = getOptionalString(params, "particle");
+        if (rawId == null || rawId.isBlank()) {
+            throw new IllegalArgumentException("spawn_particle requires particle name");
+        }
+        String normalized = rawId.contains(":") ? rawId.trim().toLowerCase(Locale.ROOT)
+                : "minecraft:" + rawId.trim().toLowerCase(Locale.ROOT);
+        double x = params.get("x").getAsDouble();
+        double y = params.get("y").getAsDouble();
+        double z = params.get("z").getAsDouble();
+        int count = params.has("count") && !params.get("count").isJsonNull()
+                ? Math.max(1, Math.min(500, params.get("count").getAsInt())) : 20;
+        double spreadX = params.has("spreadX") && !params.get("spreadX").isJsonNull()
+                ? params.get("spreadX").getAsDouble() : 0.4;
+        double spreadY = params.has("spreadY") && !params.get("spreadY").isJsonNull()
+                ? params.get("spreadY").getAsDouble() : 0.4;
+        double spreadZ = params.has("spreadZ") && !params.get("spreadZ").isJsonNull()
+                ? params.get("spreadZ").getAsDouble() : 0.4;
+        double speed = params.has("speed") && !params.get("speed").isJsonNull()
+                ? params.get("speed").getAsDouble() : 0.05;
+        String colorHex = getOptionalString(params, "color");
+        float scale = params.has("scale") && !params.get("scale").isJsonNull()
+                ? params.get("scale").getAsFloat() : 1.0f;
+
+        ParticleOptions options;
+        if ("minecraft:dust".equals(normalized)) {
+            int rgb = parseHexRgb(colorHex, 0xFF5500);
+            options = new DustParticleOptions(rgb, Math.max(0.01f, Math.min(4.0f, scale)));
+        } else {
+            Identifier loc = Identifier.parse(normalized);
+            ParticleType<?> pt = BuiltInRegistries.PARTICLE_TYPE.getValue(loc);
+            if (!(pt instanceof SimpleParticleType simple)) {
+                throw new IllegalArgumentException("Unsupported or unknown simple particle type: " + normalized);
+            }
+            options = simple;
+        }
+
+        ThreadLocalRandom rng = ThreadLocalRandom.current();
+        for (int i = 0; i < count; i++) {
+            double px = x + (rng.nextDouble() - 0.5) * 2.0 * spreadX;
+            double py = y + (rng.nextDouble() - 0.5) * 2.0 * spreadY;
+            double pz = z + (rng.nextDouble() - 0.5) * 2.0 * spreadZ;
+            double vx = (rng.nextDouble() - 0.5) * 2.0 * speed;
+            double vy = rng.nextDouble() * speed;
+            double vz = (rng.nextDouble() - 0.5) * 2.0 * speed;
+            client.level.addParticle(options, true, true, px, py, pz, vx, vy, vz);
+        }
+
+        JsonObject res = new JsonObject();
+        res.addProperty("spawned", count);
+        res.addProperty("particle", normalized);
+        return res;
+    }
+
+    private JsonObject handlePlaySound(Minecraft client, JsonObject params) {
+        if (client.level == null) {
+            throw new IllegalStateException("Cannot play sound: not in a world");
+        }
+        String rawId = getOptionalString(params, "sound");
+        if (rawId == null || rawId.isBlank()) {
+            throw new IllegalArgumentException("play_sound requires sound id");
+        }
+        String normalized = rawId.contains(":") ? rawId.trim().toLowerCase(Locale.ROOT)
+                : "minecraft:" + rawId.trim().toLowerCase(Locale.ROOT);
+        Identifier loc = Identifier.parse(normalized);
+        SoundEvent event = BuiltInRegistries.SOUND_EVENT.getValue(loc);
+        if (event == null) {
+            event = SoundEvent.createVariableRangeEvent(loc);
+        }
+        double x = params.has("x") && !params.get("x").isJsonNull()
+                ? params.get("x").getAsDouble()
+                : (client.player != null ? client.player.getX() : 0.0);
+        double y = params.has("y") && !params.get("y").isJsonNull()
+                ? params.get("y").getAsDouble()
+                : (client.player != null ? client.player.getY() : 64.0);
+        double z = params.has("z") && !params.get("z").isJsonNull()
+                ? params.get("z").getAsDouble()
+                : (client.player != null ? client.player.getZ() : 0.0);
+        float volume = params.has("volume") && !params.get("volume").isJsonNull()
+                ? params.get("volume").getAsFloat() : 1.0f;
+        float pitch = params.has("pitch") && !params.get("pitch").isJsonNull()
+                ? params.get("pitch").getAsFloat() : 1.0f;
+
+        client.level.playLocalSound(x, y, z, event, SoundSource.MASTER, volume, pitch, false);
+
+        JsonObject res = new JsonObject();
+        res.addProperty("played", true);
+        res.addProperty("sound", normalized);
+        return res;
+    }
+
+    private static int parseHexRgb(String hex, int fallback) {
+        if (hex == null || hex.isBlank()) return fallback;
+        String clean = hex.trim();
+        if (clean.startsWith("#")) clean = clean.substring(1);
+        if (clean.startsWith("0x") || clean.startsWith("0X")) clean = clean.substring(2);
+        try {
+            return Integer.parseInt(clean, 16) & 0xFFFFFF;
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
     }
 
     private static String getOptionalString(JsonObject obj, String key) {

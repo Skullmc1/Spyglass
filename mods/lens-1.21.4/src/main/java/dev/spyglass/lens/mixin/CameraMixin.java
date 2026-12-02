@@ -1,7 +1,9 @@
 package dev.spyglass.lens.mixin;
 
 import dev.spyglass.lens.LensCamera;
+import dev.spyglass.lens.LensRpcRouter;
 import net.minecraft.client.Camera;
+import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.BlockGetter;
 import org.joml.Quaternionf;
@@ -59,6 +61,9 @@ public abstract class CameraMixin {
             CallbackInfo ci
     ) {
         if (LensCamera.isActive()) {
+            if (LensCamera.isFollowActive()) {
+                LensRpcRouter.updateFollowCamera(Minecraft.getInstance(), partialTick);
+            }
             this.initialized = true;
             this.level = level;
             this.entity = entity;

@@ -1,8 +1,12 @@
 package dev.spyglass.lens;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -35,6 +39,13 @@ public final class LensRigManager {
         }
     }
 
+    private record RigKeyframe(
+            long atMs,
+            String preset,
+            Map<Bone, BonePose> bones,
+            String easing
+    ) {}
+
     private static final class RigState {
         String preset;
         boolean additive;
@@ -44,6 +55,7 @@ public final class LensRigManager {
         String easing;
         Map<Bone, BonePose> fromBones;
         Map<Bone, BonePose> toBones;
+        List<RigKeyframe> keyframes;
     }
 
     private static final Map<String, RigState> RIGS = new ConcurrentHashMap<>();
@@ -61,15 +73,36 @@ public final class LensRigManager {
         String easing = getOptString(params, "easing");
         boolean loop = !params.has("loop") || params.get("loop").isJsonNull() || params.get("loop").getAsBoolean();
 
-        Map<Bone, BonePose> targetBones = new EnumMap<>(Bone.class);
-        if (params.has("bones") && params.get("bones").isJsonObject()) {
-            JsonObject bonesObj = params.getAsJsonObject("bones");
-            parseBone(bonesObj, "head", Bone.HEAD, targetBones);
-            parseBone(bonesObj, "body", Bone.BODY, targetBones);
-            parseBone(bonesObj, "rightArm", Bone.RIGHT_ARM, targetBones);
-            parseBone(bonesObj, "leftArm", Bone.LEFT_ARM, targetBones);
-            parseBone(bonesObj, "rightLeg", Bone.RIGHT_LEG, targetBones);
-            parseBone(bonesObj, "leftLeg", Bone.LEFT_LEG, targetBones);
+        Map<Bone, BonePose> targetBones = parseBonesObject(
+                params.has("bones") && params.get("bones").isJsonObject() ? params.getAsJsonObject("bones") : null
+        );
+
+        List<RigKeyframe> keyframes = null;
+        if (params.has("keyframes") && params.get("keyframes").isJsonArray()) {
+            JsonArray arr = params.getAsJsonArray("keyframes");
+            if (arr.size() >= 2) {
+                List<RigKeyframe> parsed = new ArrayList<>(arr.size());
+                for (JsonElement el : arr) {
+                    if (!el.isJsonObject()) continue;
+                    JsonObject kf = el.getAsJsonObject();
+                    long atMs = kf.has("atMs") && !kf.get("atMs").isJsonNull() ? Math.max(0L, kf.get("atMs").getAsLong()) : 0L;
+                    String kfPreset = getOptString(kf, "preset");
+                    String kfEasing = getOptString(kf, "easing");
+                    Map<Bone, BonePose> kfBones = parseBonesObject(
+                            kf.has("bones") && kf.get("bones").isJsonObject() ? kf.getAsJsonObject("bones") : null
+                    );
+                    parsed.add(new RigKeyframe(
+                            atMs,
+                            kfPreset != null ? kfPreset.toLowerCase(Locale.ROOT) : null,
+                            kfBones,
+                            kfEasing != null ? kfEasing : "ease_in_out"
+                    ));
+                }
+                if (parsed.size() >= 2) {
+                    parsed.sort(Comparator.comparingLong(RigKeyframe::atMs));
+                    keyframes = parsed;
+                }
+            }
         }
 
         RigState prev = RIGS.get(key);
@@ -85,7 +118,20 @@ public final class LensRigManager {
         next.easing = easing != null ? easing : "ease_in_out";
         next.fromBones = fromBones;
         next.toBones = targetBones;
+        next.keyframes = keyframes;
         RIGS.put(key, next);
+    }
+
+    private static Map<Bone, BonePose> parseBonesObject(JsonObject bonesObj) {
+        Map<Bone, BonePose> out = new EnumMap<>(Bone.class);
+        if (bonesObj == null) return out;
+        parseBone(bonesObj, "head", Bone.HEAD, out);
+        parseBone(bonesObj, "body", Bone.BODY, out);
+        parseBone(bonesObj, "rightArm", Bone.RIGHT_ARM, out);
+        parseBone(bonesObj, "leftArm", Bone.LEFT_ARM, out);
+        parseBone(bonesObj, "rightLeg", Bone.RIGHT_LEG, out);
+        parseBone(bonesObj, "leftLeg", Bone.LEFT_LEG, out);
+        return out;
     }
 
     public static int clearRig(String target) {
@@ -136,6 +182,9 @@ public final class LensRigManager {
 
     private static Map<Bone, BonePose> evaluateBones(RigState state, long nowNanos) {
         double elapsedSec = Math.max(0.0, (nowNanos - state.startNanos) / 1_000_000_000.0);
+        if (state.keyframes != null && state.keyframes.size() >= 2) {
+            return evaluateKeyframeTimeline(state.keyframes, elapsedSec, state.loop);
+        }
         Map<Bone, BonePose> target = new EnumMap<>(Bone.class);
         if (state.preset != null) {
             evaluatePreset(state.preset, elapsedSec, state.loop, target);
@@ -151,12 +200,61 @@ public final class LensRigManager {
             return target;
         }
         float t = (float) applyEasing(Mth.clamp(rawT, 0.0, 1.0), state.easing);
+        return blendBoneMaps(state.fromBones, target, t);
+    }
+
+    private static Map<Bone, BonePose> evaluateKeyframeTimeline(List<RigKeyframe> kfs, double elapsedSec, boolean loop) {
+        double totalMs = kfs.get(kfs.size() - 1).atMs();
+        double elapsedMs = elapsedSec * 1000.0;
+        if (totalMs <= 0.0) {
+            return resolveKeyframePose(kfs.get(kfs.size() - 1), elapsedSec, loop);
+        }
+        if (loop) {
+            elapsedMs = elapsedMs % totalMs;
+        } else if (elapsedMs >= totalMs) {
+            return resolveKeyframePose(kfs.get(kfs.size() - 1), elapsedSec, false);
+        }
+        if (elapsedMs <= kfs.get(0).atMs()) {
+            return resolveKeyframePose(kfs.get(0), elapsedSec, loop);
+        }
+
+        RigKeyframe k0 = kfs.get(0);
+        RigKeyframe k1 = kfs.get(kfs.size() - 1);
+        for (int i = 0; i < kfs.size() - 1; i++) {
+            RigKeyframe a = kfs.get(i);
+            RigKeyframe b = kfs.get(i + 1);
+            if (elapsedMs >= a.atMs() && elapsedMs <= b.atMs()) {
+                k0 = a;
+                k1 = b;
+                break;
+            }
+        }
+        double span = Math.max(1.0, (double) (k1.atMs() - k0.atMs()));
+        double rawT = Mth.clamp((elapsedMs - k0.atMs()) / span, 0.0, 1.0);
+        float t = (float) applyEasing(rawT, k1.easing());
+        Map<Bone, BonePose> p0 = resolveKeyframePose(k0, elapsedSec, loop);
+        Map<Bone, BonePose> p1 = resolveKeyframePose(k1, elapsedSec, loop);
+        return blendBoneMaps(p0, p1, t);
+    }
+
+    private static Map<Bone, BonePose> resolveKeyframePose(RigKeyframe kf, double elapsedSec, boolean loop) {
+        Map<Bone, BonePose> out = new EnumMap<>(Bone.class);
+        if (kf.preset() != null) {
+            evaluatePreset(kf.preset(), elapsedSec, loop, out);
+        }
+        if (kf.bones() != null) {
+            out.putAll(kf.bones());
+        }
+        return out;
+    }
+
+    private static Map<Bone, BonePose> blendBoneMaps(Map<Bone, BonePose> from, Map<Bone, BonePose> to, float t) {
         Map<Bone, BonePose> blended = new EnumMap<>(Bone.class);
         for (Bone b : Bone.values()) {
-            BonePose from = state.fromBones.get(b);
-            BonePose to = target.get(b);
-            if (from == null && to == null) continue;
-            blended.put(b, lerpBone(from, to, t));
+            BonePose a = from != null ? from.get(b) : null;
+            BonePose c = to != null ? to.get(b) : null;
+            if (a == null && c == null) continue;
+            blended.put(b, lerpBone(a, c, t));
         }
         return blended;
     }

@@ -21,6 +21,7 @@ export interface PaperServerOptions {
   pluginJars?: string[];
   memoryMb?: number;
   resetWorld?: boolean;
+  worldPath?: string;
   onLog?: (line: string) => void;
 }
 
@@ -115,8 +116,15 @@ export class ManagedPaperServer extends EventEmitter {
     ].join("\n") + "\n";
     await fsp.writeFile(path.join(this.workDir, "bukkit.yml"), bukkitYml, "utf8");
 
-    if (this.opts.resetWorld) {
-      await fsp.rm(path.join(this.workDir, "world"), { recursive: true, force: true });
+    const worldDir = path.join(this.workDir, "world");
+    if (this.opts.worldPath) {
+      const srcWorld = path.resolve(this.opts.worldPath);
+      await fsp.access(srcWorld);
+      await fsp.rm(worldDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+      await fsp.cp(srcWorld, worldDir, { recursive: true, force: true });
+      await fsp.rm(path.join(worldDir, "session.lock"), { force: true }).catch(() => {});
+    } else if (this.opts.resetWorld) {
+      await fsp.rm(worldDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
     }
 
     const pluginsDir = path.join(this.workDir, "plugins");

@@ -22,9 +22,11 @@ import {
 import {
   CaptureRegionSchema,
   ClientState,
+  FollowCameraParamsSchema,
   NpcEquipmentSchema,
   NpcPoseSchema,
   RigBonesSchema,
+  RigKeyframeSchema,
   RigPresetSchema,
   SkinModelSchema,
 } from "@spyglass/protocol";
@@ -206,6 +208,11 @@ const INTERACTIVE_ACTION_SCHEMAS = [
     hideHand: z.boolean().default(true),
   }),
   z.object({
+    type: z.literal("follow_camera"),
+    actor: z.string().optional(),
+    ...FollowCameraParamsSchema.shape,
+  }),
+  z.object({
     type: z.literal("frame_box"),
     actor: z.string().optional(),
     min: Vec3Schema,
@@ -275,6 +282,7 @@ const INTERACTIVE_ACTION_SCHEMAS = [
         easing: z.enum(["linear", "ease_in_out", "ease_out"]).default("ease_in_out"),
         loop: z.boolean().default(true),
         bones: RigBonesSchema.optional(),
+        keyframes: z.array(RigKeyframeSchema).min(2).optional(),
       })
       .optional(),
   }),
@@ -312,6 +320,7 @@ const INTERACTIVE_ACTION_SCHEMAS = [
     easing: z.enum(["linear", "ease_in_out", "ease_out"]).default("ease_in_out"),
     loop: z.boolean().default(true),
     bones: RigBonesSchema.optional(),
+    keyframes: z.array(RigKeyframeSchema).min(2).optional(),
   }),
   z.object({
     type: z.literal("clear_rig"),
@@ -375,25 +384,65 @@ const INTERACTIVE_ACTION_SCHEMAS = [
     type: z.literal("remove_player"),
     id: z.string().min(1),
   }),
+  z.object({
+    type: z.literal("spawn_particle"),
+    actor: z.string().optional(),
+    particle: z.string().min(1),
+    x: z.number(),
+    y: z.number(),
+    z: z.number(),
+    count: z.number().int().min(1).max(500).default(20),
+    spreadX: z.number().min(0).default(0.4),
+    spreadY: z.number().min(0).default(0.4),
+    spreadZ: z.number().min(0).default(0.4),
+    speed: z.number().min(0).default(0.05),
+    color: z.string().optional(),
+    scale: z.number().positive().default(1.0),
+  }),
+  z.object({
+    type: z.literal("play_sound"),
+    actor: z.string().optional(),
+    sound: z.string().min(1),
+    x: z.number().optional(),
+    y: z.number().optional(),
+    z: z.number().optional(),
+    volume: z.number().min(0).max(10).default(1.0),
+    pitch: z.number().min(0.1).max(4.0).default(1.0),
+  }),
+  z.object({
+    type: z.literal("load_structure"),
+    path: z.string().min(1),
+    name: z.string().min(1).optional(),
+    x: z.number().int(),
+    y: z.number().int(),
+    z: z.number().int(),
+    rotation: z.enum(["NONE", "CLOCKWISE_90", "CLOCKWISE_180", "COUNTERCLOCKWISE_90"]).default("NONE"),
+    mirror: z.enum(["NONE", "LEFT_RIGHT", "FRONT_BACK"]).default("NONE"),
+  }),
 ] as const;
 
 export const ClipStepSchema = z.discriminatedUnion("type", INTERACTIVE_ACTION_SCHEMAS);
 export type ClipStep = z.infer<typeof ClipStepSchema>;
 
+const ParallelActionSchema = z.object({
+  type: z.literal("parallel"),
+  tracks: z
+    .array(
+      z.object({
+        actor: z.string().optional(),
+        delayMs: z.number().int().min(0).max(60_000).default(0),
+        steps: z.array(ClipStepSchema).min(1),
+      }),
+    )
+    .min(1),
+});
+
+const ChoreographyStepSchema = z.union([ClipStepSchema, ParallelActionSchema]);
+type ChoreographyStep = z.infer<typeof ChoreographyStepSchema>;
+
 export const RunActionSchema = z.discriminatedUnion("type", [
   ...INTERACTIVE_ACTION_SCHEMAS,
-  z.object({
-    type: z.literal("parallel"),
-    tracks: z
-      .array(
-        z.object({
-          actor: z.string().optional(),
-          delayMs: z.number().int().min(0).max(60_000).default(0),
-          steps: z.array(ClipStepSchema).min(1),
-        }),
-      )
-      .min(1),
-  }),
+  ParallelActionSchema,
   z.object({
     type: z.literal("record_orbit"),
     actor: z.string().optional(),
@@ -445,7 +494,7 @@ export const RunActionSchema = z.discriminatedUnion("type", [
     type: z.literal("record_clip"),
     actor: z.string().optional(),
     name: z.string().min(1),
-    actions: z.array(ClipStepSchema).min(1),
+    actions: z.array(ChoreographyStepSchema).min(1),
     fps: z.number().int().min(2).max(60).default(30),
     format: z.enum(["webp", "gif", "mp4"]).default("mp4"),
     maxWidth: z.number().int().min(160).max(3840).default(1280),
@@ -456,6 +505,68 @@ export const RunActionSchema = z.discriminatedUnion("type", [
     leadInFrames: z.number().int().min(0).max(30).default(2),
     holdEndFrames: z.number().int().min(0).max(60).default(6),
     framesPerStep: z.number().int().min(1).max(15).default(2),
+  }),
+  z.object({
+    type: z.literal("record_multicam"),
+    name: z.string().min(1),
+    cameras: z
+      .array(
+        z.object({
+          actor: z.string().min(1),
+          name: z.string().min(1).optional(),
+          hideHud: z.boolean().default(true),
+          hideHand: z.boolean().default(true),
+          camera: z
+            .object({
+              x: z.number(),
+              y: z.number(),
+              z: z.number(),
+              yaw: z.number(),
+              pitch: z.number(),
+              roll: z.number().min(-180).max(180).optional(),
+              fov: z.number().min(15).max(120).optional(),
+            })
+            .optional(),
+          followCamera: FollowCameraParamsSchema.optional(),
+        }),
+      )
+      .min(2),
+    actions: z.array(ChoreographyStepSchema).min(1),
+    fps: z.number().int().min(2).max(60).default(30),
+    format: z.enum(["mp4", "webp", "gif"]).default("mp4"),
+    maxWidth: z.number().int().min(160).max(3840).default(1280),
+    leadInMs: z.number().int().min(0).max(10_000).default(200),
+    holdEndMs: z.number().int().min(0).max(10_000).default(300),
+    autoCut: z
+      .object({
+        enabled: z.boolean().default(true),
+        switchEverySec: z.number().min(0.4).max(30).default(2.0),
+        cuts: z
+          .array(
+            z.object({
+              camera: z.string().min(1),
+              startSec: z.number().min(0),
+              endSec: z.number().positive(),
+              title: z.string().optional(),
+              subtitle: z.string().optional(),
+              badge: z.string().optional(),
+              transition: TrailerTransitionSchema.optional(),
+              transitionDurationSec: z.number().min(0.1).max(2.5).optional(),
+            }),
+          )
+          .optional(),
+        transition: TrailerTransitionSchema.default("cut"),
+        transitionDurationSec: z.number().min(0.1).max(2.5).default(0.35),
+        width: z.number().int().min(160).max(3840).optional(),
+        height: z.number().int().min(120).max(2160).optional(),
+        format: z.enum(["mp4", "webp", "gif"]).optional(),
+        intro: TitleCardSchema.optional(),
+        outro: TitleCardSchema.optional(),
+        audioPath: z.string().optional(),
+        audioVolume: z.number().min(0).max(2).optional(),
+        audioFadeSec: z.number().min(0.1).max(10).optional(),
+      })
+      .optional(),
   }),
   z.object({
     type: z.literal("compose_video"),
@@ -581,6 +692,7 @@ export interface StartSessionOptions {
   resetWorld?: boolean;
   worldName?: string;
   worldType?: "flat" | "normal";
+  worldPath?: string;
   opPlayer?: boolean;
   username?: string;
   skin?: string;
@@ -717,6 +829,7 @@ export class SpyglassSessionManager {
   private shaderPackSpec?: string;
   private worldName = "spyglass_test";
   private worldType: "flat" | "normal" = "flat";
+  private worldPath?: string;
   private lensModJarOverride?: string;
   private instanceNameOverride?: string;
   private windowWidth?: number;
@@ -830,7 +943,20 @@ export class SpyglassSessionManager {
     return raw;
   }
 
-  private async broadcastRpc(method: "set_skin" | "clear_skin" | "set_name" | "spawn_npc" | "update_npc" | "remove_npc" | "set_rig" | "clear_rig", payload: Record<string, unknown>): Promise<void> {
+  private async broadcastRpc(
+    method:
+      | "set_skin"
+      | "clear_skin"
+      | "set_name"
+      | "spawn_npc"
+      | "update_npc"
+      | "remove_npc"
+      | "set_rig"
+      | "clear_rig"
+      | "spawn_particle"
+      | "play_sound",
+    payload: Record<string, unknown>,
+  ): Promise<void> {
     const clients = this.getAllClients();
     await Promise.all(
       clients.map(({ client }) =>
@@ -838,6 +964,16 @@ export class SpyglassSessionManager {
         (client.rpc.call as any)(method, payload),
       ),
     );
+  }
+
+  private getActiveWorldDir(): string {
+    if (this.serverMode === "server" && this.server) {
+      return path.join(this.server.workDir, "world");
+    }
+    if (this.client) {
+      return path.join(this.client.gameDir, "saves", this.worldName);
+    }
+    throw new Error("No active world directory: session is not running.");
   }
 
   private getCapturedErrors(): string[] {
@@ -949,6 +1085,10 @@ export class SpyglassSessionManager {
       this.shadersEnabled = shaders;
       this.worldName = opts.worldName ?? "spyglass_test";
       this.worldType = opts.worldType ?? "flat";
+      this.worldPath = opts.worldPath ? path.resolve(opts.worldPath) : undefined;
+      if (this.worldPath) {
+        await fsp.access(this.worldPath);
+      }
       this.lensModJarOverride = opts.lensModJar;
       this.instanceNameOverride = opts.instanceName;
       this.windowWidth = opts.width;
@@ -995,6 +1135,7 @@ export class SpyglassSessionManager {
               workDir: path.join(this.env.paths.instancesDir, `${instancePrefix}-paper`),
               pluginJars: resolvedPlugins,
               resetWorld: opts.resetWorld,
+              worldPath: this.worldPath,
             });
           } else if (loader === "fabric") {
             const fabricSrv = await provisionFabricServer(this.env.paths, this.env.fabric!);
@@ -1005,6 +1146,7 @@ export class SpyglassSessionManager {
               modJars: resolvedMods,
               resetWorld: opts.resetWorld,
               worldType: this.worldType,
+              worldPath: this.worldPath,
             });
           } else {
             const nfSrv = await provisionNeoForgeServer(this.env.paths, this.env.java, this.env.neoforge!);
@@ -1015,6 +1157,7 @@ export class SpyglassSessionManager {
               modJars: resolvedMods,
               resetWorld: opts.resetWorld,
               worldType: this.worldType,
+              worldPath: this.worldPath,
             });
           }
 
@@ -1099,13 +1242,21 @@ export class SpyglassSessionManager {
           instanceName: `${instancePrefix}-${clientLoader}`,
         });
 
+        if (this.worldPath) {
+          const destSave = path.join(this.client.gameDir, "saves", this.worldName);
+          await fsp.mkdir(path.dirname(destSave), { recursive: true });
+          await fsp.rm(destSave, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+          await fsp.cp(this.worldPath, destSave, { recursive: true, force: true });
+          await fsp.rm(path.join(destSave, "session.lock"), { force: true }).catch(() => {});
+        }
+
         await this.client.start(90_000);
         const sp = await this.client.rpc.call(
           "open_singleplayer",
           {
             worldName: this.worldName,
             flat: this.worldType !== "normal",
-            reset: opts.resetWorld ?? true,
+            reset: this.worldPath ? false : (opts.resetWorld ?? true),
             timeoutMs: 60_000,
           },
           65_000,
@@ -1405,6 +1556,11 @@ export class SpyglassSessionManager {
           clips.push(clip);
           break;
         }
+        case "record_multicam": {
+          const multiClips = await this.executeRecordMulticam(action, outDir);
+          clips.push(...multiClips);
+          break;
+        }
         case "compose_video": {
           const clip = await this.executeComposeVideo(action, clips, outDir);
           clips.push(clip);
@@ -1430,16 +1586,7 @@ export class SpyglassSessionManager {
           break;
         }
         case "parallel": {
-          await Promise.all(
-            action.tracks.map(async (track) => {
-              if (track.delayMs > 0) {
-                await new Promise((r) => setTimeout(r, track.delayMs));
-              }
-              for (const step of track.steps) {
-                await this.executeInteractiveStep(step, track.actor);
-              }
-            }),
-          );
+          await this.executeChoreographyStep(action);
           break;
         }
         default:
@@ -1455,6 +1602,23 @@ export class SpyglassSessionManager {
       ...extraFindings,
     ];
     return { captures, clips, state, serverErrors, lintFindings, stepsExecuted };
+  }
+
+  private async executeChoreographyStep(step: ChoreographyStep, defaultActor?: string): Promise<void> {
+    if (step.type === "parallel") {
+      await Promise.all(
+        step.tracks.map(async (track) => {
+          if (track.delayMs > 0) {
+            await new Promise((r) => setTimeout(r, track.delayMs));
+          }
+          for (const sub of track.steps) {
+            await this.executeInteractiveStep(sub, track.actor ?? defaultActor);
+          }
+        }),
+      );
+      return;
+    }
+    await this.executeInteractiveStep(step, defaultActor);
   }
 
   private async executeInteractiveStep(action: ClipStep, defaultActor?: string): Promise<void> {
@@ -1557,6 +1721,25 @@ export class SpyglassSessionManager {
           hideHand: action.hideHand,
         });
         break;
+      case "follow_camera": {
+        const canonicalTarget = this.resolveCanonicalTarget(action.target, stepActor);
+        await getClient().rpc.call("follow_camera", {
+          target: canonicalTarget,
+          mode: action.mode,
+          offset: action.offset,
+          distance: action.distance,
+          heightOffset: action.heightOffset,
+          shoulderOffset: action.shoulderOffset,
+          orbitSpeedDegPerSec: action.orbitSpeedDegPerSec,
+          startAngleDeg: action.startAngleDeg,
+          lookAtOffset: action.lookAtOffset,
+          smoothing: action.smoothing,
+          fov: action.fov,
+          roll: action.roll,
+          hideHand: action.hideHand,
+        });
+        break;
+      }
       case "frame_box": {
         const pose = computeFramedPose({
           min: action.min,
@@ -1728,6 +1911,7 @@ export class SpyglassSessionManager {
           easing: action.easing,
           loop: action.loop,
           bones: action.bones,
+          keyframes: action.keyframes,
         };
         this.syncedRigs.set(canonicalTarget.toLowerCase(), rigBody);
         await this.broadcastRpc("set_rig", { target: canonicalTarget, ...rigBody });
@@ -1818,6 +2002,58 @@ export class SpyglassSessionManager {
       case "remove_player":
         await this.removePlayer(action.id);
         break;
+      case "spawn_particle": {
+        const payload = {
+          particle: action.particle,
+          x: action.x,
+          y: action.y,
+          z: action.z,
+          count: action.count,
+          spreadX: action.spreadX,
+          spreadY: action.spreadY,
+          spreadZ: action.spreadZ,
+          speed: action.speed,
+          color: action.color,
+          scale: action.scale,
+        };
+        if (stepActor) {
+          await getClient().rpc.call("spawn_particle", payload);
+        } else {
+          await this.broadcastRpc("spawn_particle", payload);
+        }
+        break;
+      }
+      case "play_sound": {
+        const payload = {
+          sound: action.sound,
+          x: action.x,
+          y: action.y,
+          z: action.z,
+          volume: action.volume,
+          pitch: action.pitch,
+        };
+        if (stepActor) {
+          await getClient().rpc.call("play_sound", payload);
+        } else {
+          await this.broadcastRpc("play_sound", payload);
+        }
+        break;
+      }
+      case "load_structure": {
+        const srcPath = path.resolve(action.path);
+        await fsp.access(srcPath);
+        const rawName = action.name ?? path.basename(srcPath, path.extname(srcPath));
+        const safeName = rawName.toLowerCase().replace(/[^a-z0-9_/-]/g, "_");
+        const worldDir = this.getActiveWorldDir();
+        const destPath = path.join(worldDir, "generated", "spyglass", "structures", `${safeName}.nbt`);
+        await fsp.mkdir(path.dirname(destPath), { recursive: true });
+        await fsp.copyFile(srcPath, destPath);
+        await this.sendServerCommand(
+          `place template spyglass:${safeName} ${action.x} ${action.y} ${action.z} ${action.rotation} ${action.mirror}`,
+        );
+        await new Promise((r) => setTimeout(r, 350));
+        break;
+      }
     }
   }
 
@@ -1979,7 +2215,7 @@ export class SpyglassSessionManager {
           await new Promise((r) => setTimeout(r, leadInMs));
         }
         for (const step of action.actions) {
-          await this.executeInteractiveStep(step);
+          await this.executeChoreographyStep(step, action.actor);
         }
         if (holdEndMs > 0) {
           await new Promise((r) => setTimeout(r, holdEndMs));
@@ -2033,7 +2269,7 @@ export class SpyglassSessionManager {
           }
         }
       } else {
-        await this.executeInteractiveStep(step);
+        await this.executeChoreographyStep(step, action.actor);
         for (let i = 0; i < action.framesPerStep; i++) {
           await grabFrame();
         }
@@ -2059,6 +2295,204 @@ export class SpyglassSessionManager {
       fps: encoded.fps,
       sizeBytes: encoded.sizeBytes,
     };
+  }
+
+  private async executeRecordMulticam(
+    action: Extract<RunAction, { type: "record_multicam" }>,
+    outDir: string,
+  ): Promise<RecordedClip[]> {
+    const ffmpegPath = (await findFfmpeg()) ?? undefined;
+    if (!ffmpegPath) {
+      throw new Error("ffmpeg not found on PATH (required for record_multicam).");
+    }
+
+    const safeBase = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const ext = `.${action.format}`;
+
+    const resolvedCams = action.cameras.map((cam, idx) => {
+      const handle = this.resolveActorClient(cam.actor);
+      const label = (cam.name ?? cam.actor ?? `cam${idx + 1}`).replace(/[^a-zA-Z0-9._-]/g, "_");
+      const outPath = path.join(outDir, `${safeBase}_${label}${ext}`);
+      return { cam, handle, label, outPath };
+    });
+
+    // Apply any per-camera static or follow camera overrides before rolling cameras
+    await Promise.all(
+      resolvedCams.map(async ({ cam, handle }) => {
+        if (cam.followCamera) {
+          const fc = cam.followCamera;
+          const canonicalTarget = this.resolveCanonicalTarget(fc.target, cam.actor);
+          await handle.client.rpc.call("follow_camera", {
+            ...fc,
+            target: canonicalTarget,
+          });
+        } else if (cam.camera) {
+          await handle.client.rpc.call("set_camera", {
+            x: cam.camera.x,
+            y: cam.camera.y,
+            z: cam.camera.z,
+            yaw: cam.camera.yaw,
+            pitch: cam.camera.pitch,
+            roll: cam.camera.roll,
+            fov: cam.camera.fov,
+            hideHand: cam.hideHand,
+          });
+        }
+      }),
+    );
+
+    // Start recording simultaneously on every camera client
+    await Promise.all(
+      resolvedCams.map(({ cam, handle, outPath }) =>
+        handle.client.rpc.call("start_video", {
+          outputPath: outPath,
+          format: action.format,
+          fps: action.fps,
+          maxWidth: action.maxWidth,
+          hideHud: cam.hideHud,
+          hideHand: cam.hideHand,
+          ffmpegPath,
+        }),
+      ),
+    );
+
+    let runErr: unknown;
+    try {
+      if (action.leadInMs > 0) {
+        await new Promise((r) => setTimeout(r, action.leadInMs));
+      }
+      for (const step of action.actions) {
+        await this.executeChoreographyStep(step);
+      }
+      if (action.holdEndMs > 0) {
+        await new Promise((r) => setTimeout(r, action.holdEndMs));
+      }
+    } catch (err) {
+      runErr = err;
+    }
+
+    // Stop all cameras simultaneously even if an action threw
+    const stopResults = await Promise.all(
+      resolvedCams.map(async ({ handle, label }) => {
+        const res = await handle.client.rpc.call("stop_video", {}, 90_000);
+        return { label, actor: handle.id, username: handle.username, res };
+      }),
+    );
+
+    if (runErr) {
+      throw runErr;
+    }
+
+    const recordedClips: RecordedClip[] = stopResults.map(({ label, res }) => ({
+      name: `${action.name}_${label}`,
+      path: res.outputPath,
+      format: action.format,
+      frameCount: res.frameCount,
+      fps: res.fps,
+      sizeBytes: res.sizeBytes,
+    }));
+
+    if (action.autoCut && action.autoCut.enabled !== false) {
+      const ac = action.autoCut;
+      const findCamClip = (ref: string) => {
+        const norm = ref.trim().toLowerCase();
+        const found = stopResults.find(
+          (r) =>
+            r.label.toLowerCase() === norm ||
+            r.actor.toLowerCase() === norm ||
+            r.username.toLowerCase() === norm,
+        );
+        if (!found) {
+          throw new Error(
+            `record_multicam autoCut: unknown camera "${ref}". Available: ${stopResults.map((r) => r.label).join(", ")}`,
+          );
+        }
+        return found;
+      };
+
+      const minDurationSec = Math.min(
+        ...stopResults.map((r) => Math.max(0.2, r.res.frameCount / Math.max(1, r.res.fps))),
+      );
+
+      const segments: Array<{
+        inputPath: string;
+        title?: string;
+        subtitle?: string;
+        badge?: string;
+        trimStartSec: number;
+        trimEndSec: number;
+        transition?: typeof ac.transition;
+        transitionDurationSec?: number;
+      }> = [];
+
+      if (ac.cuts && ac.cuts.length > 0) {
+        for (const cut of ac.cuts) {
+          const camClip = findCamClip(cut.camera);
+          const maxSec = Math.max(0.2, camClip.res.frameCount / Math.max(1, camClip.res.fps));
+          const startSec = Math.min(cut.startSec, Math.max(0, maxSec - 0.1));
+          const endSec = Math.min(cut.endSec, maxSec);
+          if (endSec > startSec + 0.05) {
+            segments.push({
+              inputPath: camClip.res.outputPath,
+              title: cut.title,
+              subtitle: cut.subtitle,
+              badge: cut.badge,
+              trimStartSec: startSec,
+              trimEndSec: endSec,
+              transition: cut.transition ?? ac.transition,
+              transitionDurationSec: cut.transitionDurationSec ?? ac.transitionDurationSec,
+            });
+          }
+        }
+      } else {
+        let cursor = 0;
+        let idx = 0;
+        while (cursor < minDurationSec - 0.15) {
+          const next = Math.min(minDurationSec, cursor + ac.switchEverySec);
+          const camClip = stopResults[idx % stopResults.length]!;
+          segments.push({
+            inputPath: camClip.res.outputPath,
+            trimStartSec: cursor,
+            trimEndSec: next,
+            transition: ac.transition,
+            transitionDurationSec: ac.transitionDurationSec,
+          });
+          cursor = next;
+          idx += 1;
+        }
+      }
+
+      if (segments.length > 0) {
+        const outFormat = ac.format ?? action.format;
+        const outExt = `.${outFormat}`;
+        const editedPath = path.join(outDir, safeBase.endsWith(outExt) ? safeBase : `${safeBase}${outExt}`);
+        const composed = await composeVideo({
+          segments,
+          outputPath: editedPath,
+          format: outFormat,
+          width: ac.width ?? action.maxWidth,
+          height: ac.height ?? Math.round((action.maxWidth * 9) / 16),
+          fps: action.fps,
+          transition: ac.transition,
+          transitionDurationSec: ac.transitionDurationSec,
+          intro: ac.intro,
+          outro: ac.outro,
+          audioPath: ac.audioPath ? path.resolve(ac.audioPath) : undefined,
+          audioVolume: ac.audioVolume,
+          audioFadeSec: ac.audioFadeSec,
+        });
+        recordedClips.push({
+          name: action.name,
+          path: composed.outputPath,
+          format: composed.format,
+          frameCount: Math.round(composed.durationSec * composed.fps),
+          fps: composed.fps,
+          sizeBytes: composed.sizeBytes,
+        });
+      }
+    }
+
+    return recordedClips;
   }
 
   private async executeComposeVideo(

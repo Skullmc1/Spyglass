@@ -69,8 +69,13 @@ Follow this tight loop after every UI, rendering, chat, or gameplay change:
   - Local `.png` file path or `url:https://...`.
   - Override nametags with `set_name` (`displayName`, `showNameTag: false` to hide).
 - **Lightweight rigged NPCs (zero extra JVM overhead):** `spawn_npc` (`id`, `x`, `y`, `z`, `skin`, `cape`, `equipment`, `rig`), `update_npc` (smooth walking interpolation with `durationMs`, `lookAt`, `swingArm`, `pose`), `remove_npc`. Automatically synced across all connected POVs.
-- **Skeletal limb rigging:** `rig` (`target`, `preset: "walk" | "run" | "wave" | "point" | "salute" | "cheer" | "sit" | "combat_stance" | "idle_breathe" | "crossed_arms" | "bow" | "t_pose" | "dab"`, `loop`, `durationMs`, or explicit `bones: { head, body, rightArm, leftArm, rightLeg, leftLeg }`). Clear with `clear_rig`.
+- **Skeletal limb rigging & keyframe timelines:** `rig` (`target`, `preset: "walk" | "run" | "wave" | "point" | "salute" | "cheer" | "sit" | "combat_stance" | "idle_breathe" | "crossed_arms" | "bow" | "t_pose" | "dab"`, `loop`, `durationMs`, explicit `bones: { head, body, rightArm, leftArm, rightLeg, leftLeg }`, OR chained `keyframes: [{ atMs, preset?, bones?, easing? }]`). Clear with `clear_rig`.
 - **Real-player choreography & concurrency:** Drive real player clients with `move_to`, `player_input`, `look_at`, `swing_hand`, `chat`, and execute multi-actor scenes simultaneously via `parallel: { tracks: [{ actor, delayMs?, steps: [...] }] }`.
+- **Director 2.0 (Tracking Cameras, Multi-Cam, Worlds, Structures & FX):**
+  - `follow_camera`: smoothly track any player or NPC at 60 FPS (`mode: "over_shoulder" | "offset" | "orbit"`, `distance`, `heightOffset`, `shoulderOffset`, `orbitSpeedDegPerSec`, `smoothing`, `fov`, `roll`).
+  - `record_multicam`: record 2+ POVs simultaneously during a single choreographed scene (each camera supports its own static `camera` or live `followCamera`), returning every angle clip AND optionally auto-cutting them into a single multi-angle trailer (`autoCut: { switchEverySec?, cuts?, transition?, intro?, outro?, audioPath? }`).
+  - `worldPath` & `load_structure`: load any existing local Minecraft save folder (`worldPath` on `spyglass_session` / shotfile) or place `.nbt` structures in-world (`load_structure` with `x, y, z, rotation, mirror`) on Paper, Fabric, and NeoForge.
+  - `spawn_particle` & `play_sound`: trigger synchronized in-game particles (all vanilla `SimpleParticleType`s plus `dust` with hex `color` & `scale`) and sound effects across all connected POVs.
 
 ---
 

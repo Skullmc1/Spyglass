@@ -4,7 +4,7 @@ import path from "node:path";
 export const DEFAULT_MC_VERSION = "26.3";
 export const SUPPORTED_MC_VERSIONS = ["26.3", "1.21.11", "1.21.8", "1.21.4", "1.21.1"] as const;
 export const SPYGLASS_GITHUB_REPO = "Skullmc1/Spyglass";
-export const DEFAULT_LENS_RELEASE_TAG = "v0.5.0";
+export const DEFAULT_LENS_RELEASE_TAG = "v0.6.0";
 export const MIN_JAVA_MAJOR = 25;
 
 /**

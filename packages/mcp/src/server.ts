@@ -10,7 +10,7 @@ import { runShotfile } from "./shotfile.js";
 export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
   const server = new McpServer({
     name: "spyglass",
-    version: "0.5.0",
+    version: "0.6.0",
   });
 
   server.tool(
@@ -48,6 +48,7 @@ export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) 
       resetWorld: z.boolean().optional().describe("Reset the test world before starting"),
       worldName: z.string().optional().describe("Singleplayer world folder name (when loader='fabric' or 'neoforge')"),
       worldType: z.enum(["flat", "normal"]).optional().describe("Singleplayer world generator ('flat' default or 'normal')"),
+      worldPath: z.string().optional().describe("Optional local Minecraft world save folder path to copy and load instead of generating an empty flat world"),
       width: z.number().int().min(320).max(3840).optional().describe("Client window width in pixels (default 1280; e.g. 1920 for 1080p trailers)"),
       height: z.number().int().min(240).max(2160).optional().describe("Client window height in pixels (default 720; e.g. 1080 for 1080p trailers)"),
       username: z.string().min(1).max(16).optional().describe("Main player Minecraft username (default 'SpyglassCam')"),
@@ -101,6 +102,7 @@ export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) 
               resetWorld: args.resetWorld,
               worldName: args.worldName,
               worldType: args.worldType,
+              worldPath: args.worldPath,
               width: args.width,
               height: args.height,
               username: args.username,

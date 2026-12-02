@@ -1713,6 +1713,12 @@ var SetNameResultSchema = z2.object({
   applied: z2.boolean(),
   target: z2.string()
 });
+var RigKeyframeSchema = z2.object({
+  atMs: z2.number().int().min(0).max(3e5),
+  preset: RigPresetSchema.optional(),
+  bones: RigBonesSchema.optional(),
+  easing: z2.enum(["linear", "ease_in_out", "ease_out"]).default("ease_in_out")
+});
 var SetRigParamsSchema = z2.object({
   target: z2.string().min(1).default("self"),
   preset: RigPresetSchema.optional(),
@@ -1720,7 +1726,8 @@ var SetRigParamsSchema = z2.object({
   durationMs: z2.number().int().min(0).max(6e4).default(0),
   easing: z2.enum(["linear", "ease_in_out", "ease_out"]).default("ease_in_out"),
   loop: z2.boolean().default(true),
-  bones: RigBonesSchema.optional()
+  bones: RigBonesSchema.optional(),
+  keyframes: z2.array(RigKeyframeSchema).min(2).optional()
 });
 var SetRigResultSchema = z2.object({
   applied: z2.boolean(),
@@ -1818,6 +1825,59 @@ var PlayerControlResultSchema = z2.object({
   yaw: z2.number(),
   pitch: z2.number()
 });
+var FollowCameraParamsSchema = z2.object({
+  target: z2.string().min(1).default("self"),
+  mode: z2.enum(["offset", "over_shoulder", "orbit"]).default("over_shoulder"),
+  offset: z2.object({ x: z2.number(), y: z2.number(), z: z2.number() }).optional(),
+  distance: z2.number().positive().default(4.2),
+  heightOffset: z2.number().default(1.7),
+  shoulderOffset: z2.number().default(0.65),
+  orbitSpeedDegPerSec: z2.number().default(45),
+  startAngleDeg: z2.number().default(0),
+  lookAtOffset: z2.object({
+    x: z2.number().default(0),
+    y: z2.number().default(1.25),
+    z: z2.number().default(0)
+  }).optional(),
+  smoothing: z2.number().min(0).max(1).default(0.22),
+  fov: z2.number().min(20).max(110).optional(),
+  roll: z2.number().min(-180).max(180).default(0),
+  hideHand: z2.boolean().default(true)
+});
+var FollowCameraResultSchema = z2.object({
+  active: z2.boolean(),
+  target: z2.string(),
+  mode: z2.string()
+});
+var SpawnParticleParamsSchema = z2.object({
+  particle: z2.string().min(1),
+  x: z2.number(),
+  y: z2.number(),
+  z: z2.number(),
+  count: z2.number().int().min(1).max(500).default(20),
+  spreadX: z2.number().min(0).default(0.4),
+  spreadY: z2.number().min(0).default(0.4),
+  spreadZ: z2.number().min(0).default(0.4),
+  speed: z2.number().min(0).default(0.05),
+  color: z2.string().optional(),
+  scale: z2.number().positive().default(1)
+});
+var SpawnParticleResultSchema = z2.object({
+  spawned: z2.number().int().nonnegative(),
+  particle: z2.string()
+});
+var PlaySoundParamsSchema = z2.object({
+  sound: z2.string().min(1),
+  x: z2.number().optional(),
+  y: z2.number().optional(),
+  z: z2.number().optional(),
+  volume: z2.number().min(0).max(10).default(1),
+  pitch: z2.number().min(0.1).max(4).default(1)
+});
+var PlaySoundResultSchema = z2.object({
+  played: z2.boolean(),
+  sound: z2.string()
+});
 var LensMethodMap = {
   ping: { params: PingParamsSchema, result: PingResultSchema },
   connect: { params: ConnectParamsSchema, result: ConnectResultSchema },
@@ -1836,6 +1896,7 @@ var LensMethodMap = {
   clear_hover: { params: ClearHoverParamsSchema, result: ClearHoverResultSchema },
   close_screen: { params: CloseScreenParamsSchema, result: CloseScreenResultSchema },
   set_camera: { params: SetCameraParamsSchema, result: SetCameraResultSchema },
+  follow_camera: { params: FollowCameraParamsSchema, result: FollowCameraResultSchema },
   reset_camera: { params: ResetCameraParamsSchema, result: ResetCameraResultSchema },
   use_item: { params: UseItemParamsSchema, result: UseItemResultSchema },
   interact_block: { params: InteractBlockParamsSchema, result: InteractBlockResultSchema },
@@ -1851,7 +1912,9 @@ var LensMethodMap = {
   remove_npc: { params: RemoveNpcParamsSchema, result: RemoveNpcResultSchema },
   set_rig: { params: SetRigParamsSchema, result: SetRigResultSchema },
   clear_rig: { params: ClearRigParamsSchema, result: ClearRigResultSchema },
-  player_control: { params: PlayerControlParamsSchema, result: PlayerControlResultSchema }
+  player_control: { params: PlayerControlParamsSchema, result: PlayerControlResultSchema },
+  spawn_particle: { params: SpawnParticleParamsSchema, result: SpawnParticleResultSchema },
+  play_sound: { params: PlaySoundParamsSchema, result: PlaySoundResultSchema }
 };
 var RpcRequestSchema = z2.object({
   id: z2.string().min(1),
@@ -1898,7 +1961,7 @@ import os3 from "node:os";
 import path3 from "node:path";
 var DEFAULT_MC_VERSION = "26.3";
 var SPYGLASS_GITHUB_REPO = "Skullmc1/Spyglass";
-var DEFAULT_LENS_RELEASE_TAG = "v0.5.0";
+var DEFAULT_LENS_RELEASE_TAG = "v0.6.0";
 var MIN_JAVA_MAJOR = 25;
 function resolveLensTargetVersion(mcVersion) {
   const parts = mcVersion.split(".").map((n) => Number.parseInt(n, 10));
@@ -4300,8 +4363,16 @@ var ManagedPaperServer = class _ManagedPaperServer extends EventEmitter2 {
       "  ambient: 0"
     ].join("\n") + "\n";
     await fsp14.writeFile(path17.join(this.workDir, "bukkit.yml"), bukkitYml, "utf8");
-    if (this.opts.resetWorld) {
-      await fsp14.rm(path17.join(this.workDir, "world"), { recursive: true, force: true });
+    const worldDir = path17.join(this.workDir, "world");
+    if (this.opts.worldPath) {
+      const srcWorld = path17.resolve(this.opts.worldPath);
+      await fsp14.access(srcWorld);
+      await fsp14.rm(worldDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+      await fsp14.cp(srcWorld, worldDir, { recursive: true, force: true });
+      await fsp14.rm(path17.join(worldDir, "session.lock"), { force: true }).catch(() => {
+      });
+    } else if (this.opts.resetWorld) {
+      await fsp14.rm(worldDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
     }
     const pluginsDir = path17.join(this.workDir, "plugins");
     await fsp14.mkdir(pluginsDir, { recursive: true });
@@ -4546,8 +4617,16 @@ var ManagedModServer = class _ManagedModServer extends EventEmitter3 {
       `motd=Spyglass Local ${this.opts.serverRuntime.loader === "neoforge" ? "NeoForge" : "Fabric"} Server`
     ].join("\n") + "\n";
     await fsp15.writeFile(path18.join(this.workDir, "server.properties"), serverProps, "utf8");
-    if (this.opts.resetWorld) {
-      await fsp15.rm(path18.join(this.workDir, "world"), { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    const worldDir = path18.join(this.workDir, "world");
+    if (this.opts.worldPath) {
+      const srcWorld = path18.resolve(this.opts.worldPath);
+      await fsp15.access(srcWorld);
+      await fsp15.rm(worldDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+      await fsp15.cp(srcWorld, worldDir, { recursive: true, force: true });
+      await fsp15.rm(path18.join(worldDir, "session.lock"), { force: true }).catch(() => {
+      });
+    } else if (this.opts.resetWorld) {
+      await fsp15.rm(worldDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
     }
     const modsDir = path18.join(this.workDir, "mods");
     await fsp15.mkdir(modsDir, { recursive: true });
@@ -4906,6 +4985,11 @@ var INTERACTIVE_ACTION_SCHEMAS = [
     hideHand: z3.boolean().default(true)
   }),
   z3.object({
+    type: z3.literal("follow_camera"),
+    actor: z3.string().optional(),
+    ...FollowCameraParamsSchema.shape
+  }),
+  z3.object({
     type: z3.literal("frame_box"),
     actor: z3.string().optional(),
     min: Vec3Schema,
@@ -4973,7 +5057,8 @@ var INTERACTIVE_ACTION_SCHEMAS = [
       durationMs: z3.number().int().min(0).max(6e4).default(0),
       easing: z3.enum(["linear", "ease_in_out", "ease_out"]).default("ease_in_out"),
       loop: z3.boolean().default(true),
-      bones: RigBonesSchema.optional()
+      bones: RigBonesSchema.optional(),
+      keyframes: z3.array(RigKeyframeSchema).min(2).optional()
     }).optional()
   }),
   z3.object({
@@ -5009,7 +5094,8 @@ var INTERACTIVE_ACTION_SCHEMAS = [
     durationMs: z3.number().int().min(0).max(6e4).default(0),
     easing: z3.enum(["linear", "ease_in_out", "ease_out"]).default("ease_in_out"),
     loop: z3.boolean().default(true),
-    bones: RigBonesSchema.optional()
+    bones: RigBonesSchema.optional(),
+    keyframes: z3.array(RigKeyframeSchema).min(2).optional()
   }),
   z3.object({
     type: z3.literal("clear_rig"),
@@ -5072,19 +5158,56 @@ var INTERACTIVE_ACTION_SCHEMAS = [
   z3.object({
     type: z3.literal("remove_player"),
     id: z3.string().min(1)
+  }),
+  z3.object({
+    type: z3.literal("spawn_particle"),
+    actor: z3.string().optional(),
+    particle: z3.string().min(1),
+    x: z3.number(),
+    y: z3.number(),
+    z: z3.number(),
+    count: z3.number().int().min(1).max(500).default(20),
+    spreadX: z3.number().min(0).default(0.4),
+    spreadY: z3.number().min(0).default(0.4),
+    spreadZ: z3.number().min(0).default(0.4),
+    speed: z3.number().min(0).default(0.05),
+    color: z3.string().optional(),
+    scale: z3.number().positive().default(1)
+  }),
+  z3.object({
+    type: z3.literal("play_sound"),
+    actor: z3.string().optional(),
+    sound: z3.string().min(1),
+    x: z3.number().optional(),
+    y: z3.number().optional(),
+    z: z3.number().optional(),
+    volume: z3.number().min(0).max(10).default(1),
+    pitch: z3.number().min(0.1).max(4).default(1)
+  }),
+  z3.object({
+    type: z3.literal("load_structure"),
+    path: z3.string().min(1),
+    name: z3.string().min(1).optional(),
+    x: z3.number().int(),
+    y: z3.number().int(),
+    z: z3.number().int(),
+    rotation: z3.enum(["NONE", "CLOCKWISE_90", "CLOCKWISE_180", "COUNTERCLOCKWISE_90"]).default("NONE"),
+    mirror: z3.enum(["NONE", "LEFT_RIGHT", "FRONT_BACK"]).default("NONE")
   })
 ];
 var ClipStepSchema = z3.discriminatedUnion("type", INTERACTIVE_ACTION_SCHEMAS);
+var ParallelActionSchema = z3.object({
+  type: z3.literal("parallel"),
+  tracks: z3.array(z3.object({
+    actor: z3.string().optional(),
+    delayMs: z3.number().int().min(0).max(6e4).default(0),
+    steps: z3.array(ClipStepSchema).min(1)
+  })).min(1)
+});
+var ChoreographyStepSchema = z3.union([ClipStepSchema, ParallelActionSchema]);
 var RunActionSchema = z3.discriminatedUnion("type", [
   ...INTERACTIVE_ACTION_SCHEMAS,
-  z3.object({
-    type: z3.literal("parallel"),
-    tracks: z3.array(z3.object({
-      actor: z3.string().optional(),
-      delayMs: z3.number().int().min(0).max(6e4).default(0),
-      steps: z3.array(ClipStepSchema).min(1)
-    })).min(1)
-  }),
+  ParallelActionSchema,
   z3.object({
     type: z3.literal("record_orbit"),
     actor: z3.string().optional(),
@@ -5134,7 +5257,7 @@ var RunActionSchema = z3.discriminatedUnion("type", [
     type: z3.literal("record_clip"),
     actor: z3.string().optional(),
     name: z3.string().min(1),
-    actions: z3.array(ClipStepSchema).min(1),
+    actions: z3.array(ChoreographyStepSchema).min(1),
     fps: z3.number().int().min(2).max(60).default(30),
     format: z3.enum(["webp", "gif", "mp4"]).default("mp4"),
     maxWidth: z3.number().int().min(160).max(3840).default(1280),
@@ -5145,6 +5268,56 @@ var RunActionSchema = z3.discriminatedUnion("type", [
     leadInFrames: z3.number().int().min(0).max(30).default(2),
     holdEndFrames: z3.number().int().min(0).max(60).default(6),
     framesPerStep: z3.number().int().min(1).max(15).default(2)
+  }),
+  z3.object({
+    type: z3.literal("record_multicam"),
+    name: z3.string().min(1),
+    cameras: z3.array(z3.object({
+      actor: z3.string().min(1),
+      name: z3.string().min(1).optional(),
+      hideHud: z3.boolean().default(true),
+      hideHand: z3.boolean().default(true),
+      camera: z3.object({
+        x: z3.number(),
+        y: z3.number(),
+        z: z3.number(),
+        yaw: z3.number(),
+        pitch: z3.number(),
+        roll: z3.number().min(-180).max(180).optional(),
+        fov: z3.number().min(15).max(120).optional()
+      }).optional(),
+      followCamera: FollowCameraParamsSchema.optional()
+    })).min(2),
+    actions: z3.array(ChoreographyStepSchema).min(1),
+    fps: z3.number().int().min(2).max(60).default(30),
+    format: z3.enum(["mp4", "webp", "gif"]).default("mp4"),
+    maxWidth: z3.number().int().min(160).max(3840).default(1280),
+    leadInMs: z3.number().int().min(0).max(1e4).default(200),
+    holdEndMs: z3.number().int().min(0).max(1e4).default(300),
+    autoCut: z3.object({
+      enabled: z3.boolean().default(true),
+      switchEverySec: z3.number().min(0.4).max(30).default(2),
+      cuts: z3.array(z3.object({
+        camera: z3.string().min(1),
+        startSec: z3.number().min(0),
+        endSec: z3.number().positive(),
+        title: z3.string().optional(),
+        subtitle: z3.string().optional(),
+        badge: z3.string().optional(),
+        transition: TrailerTransitionSchema.optional(),
+        transitionDurationSec: z3.number().min(0.1).max(2.5).optional()
+      })).optional(),
+      transition: TrailerTransitionSchema.default("cut"),
+      transitionDurationSec: z3.number().min(0.1).max(2.5).default(0.35),
+      width: z3.number().int().min(160).max(3840).optional(),
+      height: z3.number().int().min(120).max(2160).optional(),
+      format: z3.enum(["mp4", "webp", "gif"]).optional(),
+      intro: TitleCardSchema.optional(),
+      outro: TitleCardSchema.optional(),
+      audioPath: z3.string().optional(),
+      audioVolume: z3.number().min(0).max(2).optional(),
+      audioFadeSec: z3.number().min(0.1).max(10).optional()
+    }).optional()
   }),
   z3.object({
     type: z3.literal("compose_video"),
@@ -5245,6 +5418,7 @@ var SpyglassSessionManager = class {
   shaderPackSpec;
   worldName = "spyglass_test";
   worldType = "flat";
+  worldPath;
   lensModJarOverride;
   instanceNameOverride;
   windowWidth;
@@ -5357,6 +5531,15 @@ var SpyglassSessionManager = class {
       client.rpc.call(method, payload)
     )));
   }
+  getActiveWorldDir() {
+    if (this.serverMode === "server" && this.server) {
+      return path19.join(this.server.workDir, "world");
+    }
+    if (this.client) {
+      return path19.join(this.client.gameDir, "saves", this.worldName);
+    }
+    throw new Error("No active world directory: session is not running.");
+  }
   getCapturedErrors() {
     if (this.serverMode === "server" && this.server) {
       return this.server.capturedErrors;
@@ -5441,6 +5624,10 @@ var SpyglassSessionManager = class {
       this.shadersEnabled = shaders;
       this.worldName = opts.worldName ?? "spyglass_test";
       this.worldType = opts.worldType ?? "flat";
+      this.worldPath = opts.worldPath ? path19.resolve(opts.worldPath) : void 0;
+      if (this.worldPath) {
+        await fsp16.access(this.worldPath);
+      }
       this.lensModJarOverride = opts.lensModJar;
       this.instanceNameOverride = opts.instanceName;
       this.windowWidth = opts.width;
@@ -5480,7 +5667,8 @@ var SpyglassSessionManager = class {
               paperJar: this.env.paper.jarPath,
               workDir: path19.join(this.env.paths.instancesDir, `${instancePrefix}-paper`),
               pluginJars: resolvedPlugins,
-              resetWorld: opts.resetWorld
+              resetWorld: opts.resetWorld,
+              worldPath: this.worldPath
             });
           } else if (loader === "fabric") {
             const fabricSrv = await provisionFabricServer(this.env.paths, this.env.fabric);
@@ -5490,7 +5678,8 @@ var SpyglassSessionManager = class {
               workDir: path19.join(this.env.paths.instancesDir, `${instancePrefix}-fabric-server`),
               modJars: resolvedMods,
               resetWorld: opts.resetWorld,
-              worldType: this.worldType
+              worldType: this.worldType,
+              worldPath: this.worldPath
             });
           } else {
             const nfSrv = await provisionNeoForgeServer(this.env.paths, this.env.java, this.env.neoforge);
@@ -5500,7 +5689,8 @@ var SpyglassSessionManager = class {
               workDir: path19.join(this.env.paths.instancesDir, `${instancePrefix}-neoforge-server`),
               modJars: resolvedMods,
               resetWorld: opts.resetWorld,
-              worldType: this.worldType
+              worldType: this.worldType,
+              worldPath: this.worldPath
             });
           }
           this.client = await ManagedMinecraftClient.create({
@@ -5572,11 +5762,19 @@ var SpyglassSessionManager = class {
           username: this.username,
           instanceName: `${instancePrefix}-${clientLoader}`
         });
+        if (this.worldPath) {
+          const destSave = path19.join(this.client.gameDir, "saves", this.worldName);
+          await fsp16.mkdir(path19.dirname(destSave), { recursive: true });
+          await fsp16.rm(destSave, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+          await fsp16.cp(this.worldPath, destSave, { recursive: true, force: true });
+          await fsp16.rm(path19.join(destSave, "session.lock"), { force: true }).catch(() => {
+          });
+        }
         await this.client.start(9e4);
         const sp = await this.client.rpc.call("open_singleplayer", {
           worldName: this.worldName,
           flat: this.worldType !== "normal",
-          reset: opts.resetWorld ?? true,
+          reset: this.worldPath ? false : opts.resetWorld ?? true,
           timeoutMs: 6e4
         }, 65e3);
         await this.client.rpc.call("wait_ready", { settleFrames: 4, timeoutMs: 25e3 }, 3e4);
@@ -5819,6 +6017,11 @@ var SpyglassSessionManager = class {
           clips.push(clip);
           break;
         }
+        case "record_multicam": {
+          const multiClips = await this.executeRecordMulticam(action, outDir);
+          clips.push(...multiClips);
+          break;
+        }
         case "compose_video": {
           const clip = await this.executeComposeVideo(action, clips, outDir);
           clips.push(clip);
@@ -5844,14 +6047,7 @@ var SpyglassSessionManager = class {
           break;
         }
         case "parallel": {
-          await Promise.all(action.tracks.map(async (track) => {
-            if (track.delayMs > 0) {
-              await new Promise((r) => setTimeout(r, track.delayMs));
-            }
-            for (const step of track.steps) {
-              await this.executeInteractiveStep(step, track.actor);
-            }
-          }));
+          await this.executeChoreographyStep(action);
           break;
         }
         default:
@@ -5866,6 +6062,20 @@ var SpyglassSessionManager = class {
       ...extraFindings
     ];
     return { captures, clips, state, serverErrors, lintFindings, stepsExecuted };
+  }
+  async executeChoreographyStep(step, defaultActor) {
+    if (step.type === "parallel") {
+      await Promise.all(step.tracks.map(async (track) => {
+        if (track.delayMs > 0) {
+          await new Promise((r) => setTimeout(r, track.delayMs));
+        }
+        for (const sub of track.steps) {
+          await this.executeInteractiveStep(sub, track.actor ?? defaultActor);
+        }
+      }));
+      return;
+    }
+    await this.executeInteractiveStep(step, defaultActor);
   }
   async executeInteractiveStep(action, defaultActor) {
     const stepActor = "actor" in action ? action.actor ?? defaultActor : defaultActor;
@@ -5964,6 +6174,25 @@ var SpyglassSessionManager = class {
           hideHand: action.hideHand
         });
         break;
+      case "follow_camera": {
+        const canonicalTarget = this.resolveCanonicalTarget(action.target, stepActor);
+        await getClient().rpc.call("follow_camera", {
+          target: canonicalTarget,
+          mode: action.mode,
+          offset: action.offset,
+          distance: action.distance,
+          heightOffset: action.heightOffset,
+          shoulderOffset: action.shoulderOffset,
+          orbitSpeedDegPerSec: action.orbitSpeedDegPerSec,
+          startAngleDeg: action.startAngleDeg,
+          lookAtOffset: action.lookAtOffset,
+          smoothing: action.smoothing,
+          fov: action.fov,
+          roll: action.roll,
+          hideHand: action.hideHand
+        });
+        break;
+      }
       case "frame_box": {
         const pose = computeFramedPose({
           min: action.min,
@@ -6133,7 +6362,8 @@ var SpyglassSessionManager = class {
           durationMs: action.durationMs,
           easing: action.easing,
           loop: action.loop,
-          bones: action.bones
+          bones: action.bones,
+          keyframes: action.keyframes
         };
         this.syncedRigs.set(canonicalTarget.toLowerCase(), rigBody);
         await this.broadcastRpc("set_rig", { target: canonicalTarget, ...rigBody });
@@ -6205,6 +6435,56 @@ var SpyglassSessionManager = class {
       case "remove_player":
         await this.removePlayer(action.id);
         break;
+      case "spawn_particle": {
+        const payload = {
+          particle: action.particle,
+          x: action.x,
+          y: action.y,
+          z: action.z,
+          count: action.count,
+          spreadX: action.spreadX,
+          spreadY: action.spreadY,
+          spreadZ: action.spreadZ,
+          speed: action.speed,
+          color: action.color,
+          scale: action.scale
+        };
+        if (stepActor) {
+          await getClient().rpc.call("spawn_particle", payload);
+        } else {
+          await this.broadcastRpc("spawn_particle", payload);
+        }
+        break;
+      }
+      case "play_sound": {
+        const payload = {
+          sound: action.sound,
+          x: action.x,
+          y: action.y,
+          z: action.z,
+          volume: action.volume,
+          pitch: action.pitch
+        };
+        if (stepActor) {
+          await getClient().rpc.call("play_sound", payload);
+        } else {
+          await this.broadcastRpc("play_sound", payload);
+        }
+        break;
+      }
+      case "load_structure": {
+        const srcPath = path19.resolve(action.path);
+        await fsp16.access(srcPath);
+        const rawName = action.name ?? path19.basename(srcPath, path19.extname(srcPath));
+        const safeName = rawName.toLowerCase().replace(/[^a-z0-9_/-]/g, "_");
+        const worldDir = this.getActiveWorldDir();
+        const destPath = path19.join(worldDir, "generated", "spyglass", "structures", `${safeName}.nbt`);
+        await fsp16.mkdir(path19.dirname(destPath), { recursive: true });
+        await fsp16.copyFile(srcPath, destPath);
+        await this.sendServerCommand(`place template spyglass:${safeName} ${action.x} ${action.y} ${action.z} ${action.rotation} ${action.mirror}`);
+        await new Promise((r) => setTimeout(r, 350));
+        break;
+      }
     }
   }
   async applyInitialAppearance(opts) {
@@ -6344,7 +6624,7 @@ var SpyglassSessionManager = class {
           await new Promise((r) => setTimeout(r, leadInMs));
         }
         for (const step of action.actions) {
-          await this.executeInteractiveStep(step);
+          await this.executeChoreographyStep(step, action.actor);
         }
         if (holdEndMs > 0) {
           await new Promise((r) => setTimeout(r, holdEndMs));
@@ -6391,7 +6671,7 @@ var SpyglassSessionManager = class {
           }
         }
       } else {
-        await this.executeInteractiveStep(step);
+        await this.executeChoreographyStep(step, action.actor);
         for (let i = 0; i < action.framesPerStep; i++) {
           await grabFrame();
         }
@@ -6414,6 +6694,157 @@ var SpyglassSessionManager = class {
       fps: encoded.fps,
       sizeBytes: encoded.sizeBytes
     };
+  }
+  async executeRecordMulticam(action, outDir) {
+    const ffmpegPath = await findFfmpeg() ?? void 0;
+    if (!ffmpegPath) {
+      throw new Error("ffmpeg not found on PATH (required for record_multicam).");
+    }
+    const safeBase = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const ext = `.${action.format}`;
+    const resolvedCams = action.cameras.map((cam, idx) => {
+      const handle = this.resolveActorClient(cam.actor);
+      const label = (cam.name ?? cam.actor ?? `cam${idx + 1}`).replace(/[^a-zA-Z0-9._-]/g, "_");
+      const outPath = path19.join(outDir, `${safeBase}_${label}${ext}`);
+      return { cam, handle, label, outPath };
+    });
+    await Promise.all(resolvedCams.map(async ({ cam, handle }) => {
+      if (cam.followCamera) {
+        const fc = cam.followCamera;
+        const canonicalTarget = this.resolveCanonicalTarget(fc.target, cam.actor);
+        await handle.client.rpc.call("follow_camera", {
+          ...fc,
+          target: canonicalTarget
+        });
+      } else if (cam.camera) {
+        await handle.client.rpc.call("set_camera", {
+          x: cam.camera.x,
+          y: cam.camera.y,
+          z: cam.camera.z,
+          yaw: cam.camera.yaw,
+          pitch: cam.camera.pitch,
+          roll: cam.camera.roll,
+          fov: cam.camera.fov,
+          hideHand: cam.hideHand
+        });
+      }
+    }));
+    await Promise.all(resolvedCams.map(({ cam, handle, outPath }) => handle.client.rpc.call("start_video", {
+      outputPath: outPath,
+      format: action.format,
+      fps: action.fps,
+      maxWidth: action.maxWidth,
+      hideHud: cam.hideHud,
+      hideHand: cam.hideHand,
+      ffmpegPath
+    })));
+    let runErr;
+    try {
+      if (action.leadInMs > 0) {
+        await new Promise((r) => setTimeout(r, action.leadInMs));
+      }
+      for (const step of action.actions) {
+        await this.executeChoreographyStep(step);
+      }
+      if (action.holdEndMs > 0) {
+        await new Promise((r) => setTimeout(r, action.holdEndMs));
+      }
+    } catch (err) {
+      runErr = err;
+    }
+    const stopResults = await Promise.all(resolvedCams.map(async ({ handle, label }) => {
+      const res = await handle.client.rpc.call("stop_video", {}, 9e4);
+      return { label, actor: handle.id, username: handle.username, res };
+    }));
+    if (runErr) {
+      throw runErr;
+    }
+    const recordedClips = stopResults.map(({ label, res }) => ({
+      name: `${action.name}_${label}`,
+      path: res.outputPath,
+      format: action.format,
+      frameCount: res.frameCount,
+      fps: res.fps,
+      sizeBytes: res.sizeBytes
+    }));
+    if (action.autoCut && action.autoCut.enabled !== false) {
+      const ac = action.autoCut;
+      const findCamClip = (ref) => {
+        const norm = ref.trim().toLowerCase();
+        const found = stopResults.find((r) => r.label.toLowerCase() === norm || r.actor.toLowerCase() === norm || r.username.toLowerCase() === norm);
+        if (!found) {
+          throw new Error(`record_multicam autoCut: unknown camera "${ref}". Available: ${stopResults.map((r) => r.label).join(", ")}`);
+        }
+        return found;
+      };
+      const minDurationSec = Math.min(...stopResults.map((r) => Math.max(0.2, r.res.frameCount / Math.max(1, r.res.fps))));
+      const segments = [];
+      if (ac.cuts && ac.cuts.length > 0) {
+        for (const cut of ac.cuts) {
+          const camClip = findCamClip(cut.camera);
+          const maxSec = Math.max(0.2, camClip.res.frameCount / Math.max(1, camClip.res.fps));
+          const startSec = Math.min(cut.startSec, Math.max(0, maxSec - 0.1));
+          const endSec = Math.min(cut.endSec, maxSec);
+          if (endSec > startSec + 0.05) {
+            segments.push({
+              inputPath: camClip.res.outputPath,
+              title: cut.title,
+              subtitle: cut.subtitle,
+              badge: cut.badge,
+              trimStartSec: startSec,
+              trimEndSec: endSec,
+              transition: cut.transition ?? ac.transition,
+              transitionDurationSec: cut.transitionDurationSec ?? ac.transitionDurationSec
+            });
+          }
+        }
+      } else {
+        let cursor = 0;
+        let idx = 0;
+        while (cursor < minDurationSec - 0.15) {
+          const next = Math.min(minDurationSec, cursor + ac.switchEverySec);
+          const camClip = stopResults[idx % stopResults.length];
+          segments.push({
+            inputPath: camClip.res.outputPath,
+            trimStartSec: cursor,
+            trimEndSec: next,
+            transition: ac.transition,
+            transitionDurationSec: ac.transitionDurationSec
+          });
+          cursor = next;
+          idx += 1;
+        }
+      }
+      if (segments.length > 0) {
+        const outFormat = ac.format ?? action.format;
+        const outExt = `.${outFormat}`;
+        const editedPath = path19.join(outDir, safeBase.endsWith(outExt) ? safeBase : `${safeBase}${outExt}`);
+        const composed = await composeVideo({
+          segments,
+          outputPath: editedPath,
+          format: outFormat,
+          width: ac.width ?? action.maxWidth,
+          height: ac.height ?? Math.round(action.maxWidth * 9 / 16),
+          fps: action.fps,
+          transition: ac.transition,
+          transitionDurationSec: ac.transitionDurationSec,
+          intro: ac.intro,
+          outro: ac.outro,
+          audioPath: ac.audioPath ? path19.resolve(ac.audioPath) : void 0,
+          audioVolume: ac.audioVolume,
+          audioFadeSec: ac.audioFadeSec
+        });
+        recordedClips.push({
+          name: action.name,
+          path: composed.outputPath,
+          format: composed.format,
+          frameCount: Math.round(composed.durationSec * composed.fps),
+          fps: composed.fps,
+          sizeBytes: composed.sizeBytes
+        });
+      }
+    }
+    return recordedClips;
   }
   async executeComposeVideo(action, clips, outDir) {
     const resolveClipPath = (ref) => {
@@ -6758,6 +7189,7 @@ var ShotfileSchema = z4.object({
   mods: z4.array(z4.string()).default([]),
   worldName: z4.string().min(1).default("spyglass_test"),
   worldType: z4.enum(["flat", "normal"]).default("flat"),
+  worldPath: z4.string().min(1).optional(),
   width: z4.number().int().min(320).max(3840).optional(),
   height: z4.number().int().min(240).max(2160).optional(),
   username: z4.string().min(1).max(16).optional(),
@@ -6821,6 +7253,7 @@ async function runShotfile(shotfilePath, options) {
         resetWorld: config.resetWorld,
         worldName: config.worldName,
         worldType: config.worldType,
+        worldPath: config.worldPath ? path20.resolve(baseDir, config.worldPath) : void 0,
         width: config.width,
         height: config.height,
         username: config.username,
@@ -6954,7 +7387,7 @@ import { z as z5 } from "zod";
 function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
   const server = new McpServer({
     name: "spyglass",
-    version: "0.5.0"
+    version: "0.6.0"
   });
   server.tool("spyglass_session", "Start, deploy/reload, check status, or stop a local Minecraft (26.3 or 1.21.x) visual verification session (Paper plugins, Fabric mods, or NeoForge mods). Runs invisibly in the background by default (set visible=true to show the window). Always call action='stop' when done; idle sessions also auto-stop after 3 minutes.", {
     action: z5.enum(["start", "deploy", "reload", "status", "stop"]),
@@ -6973,6 +7406,7 @@ function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
     resetWorld: z5.boolean().optional().describe("Reset the test world before starting"),
     worldName: z5.string().optional().describe("Singleplayer world folder name (when loader='fabric' or 'neoforge')"),
     worldType: z5.enum(["flat", "normal"]).optional().describe("Singleplayer world generator ('flat' default or 'normal')"),
+    worldPath: z5.string().optional().describe("Optional local Minecraft world save folder path to copy and load instead of generating an empty flat world"),
     width: z5.number().int().min(320).max(3840).optional().describe("Client window width in pixels (default 1280; e.g. 1920 for 1080p trailers)"),
     height: z5.number().int().min(240).max(2160).optional().describe("Client window height in pixels (default 720; e.g. 1080 for 1080p trailers)"),
     username: z5.string().min(1).max(16).optional().describe("Main player Minecraft username (default 'SpyglassCam')"),
@@ -7019,6 +7453,7 @@ function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
             resetWorld: args.resetWorld,
             worldName: args.worldName,
             worldType: args.worldType,
+            worldPath: args.worldPath,
             width: args.width,
             height: args.height,
             username: args.username,

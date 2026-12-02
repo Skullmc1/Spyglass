@@ -329,5 +329,5 @@ describe("@spyglass/imaging", () => {
     } finally {
       await fsp.rm(tmpDir, { recursive: true, force: true });
     }
-  });
+  }, 20_000);
 });

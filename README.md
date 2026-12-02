@@ -4,11 +4,12 @@
 
 AI coding agents can compile Java plugins and mods and run unit tests, but they are blind to what players actually see—missing textures, clipped tooltips, leaked MiniMessage tags, misaligned chest GUIs, broken block models/holograms, and multiplayer desyncs. **Spyglass** closes that loop locally and silently in the background: it manages its own hidden **Minecraft `26.3` & `1.21.x`** clients, **Fabric**, **NeoForge**, **Paper**, and **Adoptium Temurin JDK** runtimes, renders directly from Minecraft's framebuffer, extracts structured UI telemetry, runs automated visual/text linters, directs multi-POV real players + custom skins/capes + rigged NPCs, diffs against golden baselines, and composes 60 FPS showcase trailers.
 
-### Highlights (`v0.5.0`)
+### Highlights (`v0.6.0`)
 
+- **Director & Machinima 2.0:** Sub-tick 60 FPS **Follow / Tracking Camera** (`follow_camera`: `over_shoulder`, `offset`, `orbit`), **Simultaneous Multi-Camera Recording** (`record_multicam` with automatic multi-angle trailer editing via `autoCut`), **Multi-Keyframe Rig Timelines** (`rig` `keyframes` with easing & looping), **Custom World & Structure Loading** (`worldPath` + `.nbt` `load_structure`), and synchronized **In-Game Particles & Sounds** (`spawn_particle` including hex RGB dust + `play_sound`).
 - **Invisible Background Clients + Zero-Orphan Lifecycle:** Clients launch hidden (`SDL_WINDOW_HIDDEN` / `GLFW_VISIBLE=FALSE`) by default so agents never pop windows in your face, with 4-layer automatic cleanup (parent-PID watchdog, 3-minute idle auto-stop, MCP disconnect teardown, and `spyglass stop`).
 - **Full `26.3` & `1.21.x` Loader Matrix:** Supports **Paper**, **Fabric** (singleplayer + real dedicated server), and **NeoForge** (singleplayer + real dedicated server) across `26.3`, `1.21.9–1.21.11`, `1.21.5–1.21.8`, `1.21.2–1.21.4`, and `1.21–1.21.1` with automatic Temurin JDK 21 provisioning.
-- **Multi-POV Players, Skins/Capes & Rigged NPCs:** Spawn multiple independent player clients on one local Paper/Fabric/NeoForge server (`players: [...]`), capture any player's POV (`actor`), apply live Mojang/OptiFine skins & capes offline (`player:<IGN>`, `preset:*`, local `.png`), choreograph real players (`move_to`, `player_input`, `look_at`, `swing_hand`, `parallel`), and animate lightweight rigged NPCs (`walk`, `run`, + 11 presets + explicit bone poses).
+- **Multi-POV Players, Skins/Capes & Rigged NPCs:** Spawn multiple independent player clients on one local Paper/Fabric/NeoForge server (`players: [...]`), capture any player's POV (`actor`), apply live Mojang/OptiFine skins & capes offline (`player:<IGN>`, `preset:*`, local `.png`), choreograph real players (`move_to`, `player_input`, `look_at`, `swing_hand`, `parallel`), and animate lightweight rigged NPCs (`walk`, `run`, + 11 presets + explicit bone poses + keyframe timelines).
 - **60 FPS Cinema & Showcase Studio:** Direct-to-`ffmpeg` raw RGBA framebuffer pipe, Catmull-Rom spline flythroughs (`record_path` + `timeSweep`), camera roll, deterministic slow-mo, live action clips (`record_clip`), multi-scene trailer editing (`compose_video` with Onyx Editorial blurred-world title cards & `xfade` crossfades), and split/side-by-side comparison cards.
 
 ### Supported Matrix
@@ -27,13 +28,19 @@ AI coding agents can compile Java plugins and mods and run unit tests, but they 
 
 All images and clips below were captured automatically by Spyglass in hidden background clients—with zero manual gameplay, zero OS cursor hijacking, and zero manual cropping.
 
-### 1. Multi-POV Players, Live Mojang Skins & Capes, and Skeletal Rigging
+### 1. Director & Machinima 2.0 — Multi-Camera Auto-Cut, Follow Camera, Skins/Capes & Keyframe Rigs
 
-Spin up real multi-client **Paper**, **Fabric**, or **NeoForge** dedicated servers (`mode: "server"`, `players: [...]`), fetch authentic skins & Mojang/OptiFine capes offline (`player:<IGN>`), pose any player or lightweight NPC (`walk`, `run`, `salute`, `wave`, `combat_stance`, custom bone angles), and run concurrent `parallel` tracks:
+Spin up real multi-client **Paper**, **Fabric**, or **NeoForge** dedicated servers (`mode: "server"`, `players: [...]`), load custom builds (`worldPath` / `load_structure`), lock smooth 60 FPS tracking cameras onto moving actors (`follow_camera`: `over_shoulder`, `offset`, `orbit`), fetch authentic skins & Mojang/OptiFine capes offline (`player:<IGN>`), animate multi-keyframe skeletal rigs, trigger synchronized particles & sounds (`spawn_particle`, `play_sound`), and record multiple cameras simultaneously into an auto-cut trailer (`record_multicam`):
 
-| Dual-POV Fabric 26.3 Dedicated Server (`Qceee` + `jeb_` + Synced NPC) | Offline Skins/Capes & Skeletal Rigging Lineup (`spawn_npc` + `rig`) |
+| Simultaneous 2-Camera Tracking (`follow_camera`: Over-Shoulder + Orbit Drone) | Dual-POV Fabric 26.3 Dedicated Server (`Qceee` + `jeb_` + Synced NPC) |
 | :---: | :---: |
-| ![Multi-POV Fabric Dedicated Server](docs/showcase/multipov-fabric-server.png) | ![Actors & Skeletal Rigging Lineup](docs/showcase/actors-rigging-lineup.png) |
+| ![Director 2.0 Multi-Cam Tracking](docs/showcase/director2-multicam-card.png) | ![Multi-POV Fabric Dedicated Server](docs/showcase/multipov-fabric-server.png) |
+
+**Automated Multi-Camera Auto-Cut Preview (`record_multicam` — 2 live tracking cameras + keyframe rig + particles):**
+
+![Director 2.0 Multi-Cam Auto-Cut Preview](docs/showcase/director2-multicam-preview.webp)
+
+![Actors & Skeletal Rigging Lineup](docs/showcase/actors-rigging-lineup.png)
 
 ### 2. 60 FPS Cinema Engine & Onyx Editorial Trailers (`record_path`, `record_clip`, `compose_video`)
 

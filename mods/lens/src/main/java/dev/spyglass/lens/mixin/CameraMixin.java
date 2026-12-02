@@ -1,7 +1,9 @@
 package dev.spyglass.lens.mixin;
 
 import dev.spyglass.lens.LensCamera;
+import dev.spyglass.lens.LensRpcRouter;
 import net.minecraft.client.Camera;
+import net.minecraft.client.Minecraft;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
 import org.spongepowered.asm.mixin.Final;
@@ -42,6 +44,9 @@ public abstract class CameraMixin {
     @Inject(method = "alignWithEntity", at = @At("HEAD"), cancellable = true)
     private void spyglass$overrideCameraPose(float partialTick, CallbackInfo ci) {
         if (LensCamera.isActive()) {
+            if (LensCamera.isFollowActive()) {
+                LensRpcRouter.updateFollowCamera(Minecraft.getInstance(), partialTick);
+            }
             this.detached = true;
             this.setRotation(LensCamera.getYaw(), LensCamera.getPitch());
             float roll = LensCamera.getRoll();
