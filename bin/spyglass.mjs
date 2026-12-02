@@ -1670,6 +1670,8 @@ var RigBonesSchema = z2.object({
   leftLeg: RigBonePoseSchema.optional()
 });
 var RigPresetSchema = z2.enum([
+  "walk",
+  "run",
   "wave",
   "point",
   "salute",
@@ -1766,6 +1768,7 @@ var UpdateNpcParamsSchema = z2.object({
   lookAt: z2.object({ x: z2.number(), y: z2.number(), z: z2.number() }).optional(),
   durationMs: z2.number().int().min(0).max(6e4).default(0),
   easing: z2.enum(["linear", "ease_in_out", "ease_out"]).default("ease_in_out"),
+  sprint: z2.boolean().optional(),
   pose: NpcPoseSchema.optional(),
   name: z2.string().optional(),
   showNameTag: z2.boolean().optional(),
@@ -3731,39 +3734,68 @@ async function fetchMojangPlayerSkin(username, paths) {
   let skinUrl;
   let capeUrl;
   let model = "classic";
-  try {
-    const profile = await fetchJson(`https://api.mojang.com/users/profiles/minecraft/${encodeURIComponent(safeName)}`, 12e3);
-    const session = await fetchJson(`https://sessionserver.mojang.com/session/minecraft/profile/${encodeURIComponent(profile.id)}`, 12e3);
-    const texProp = session.properties.find((p) => p.name === "textures");
-    if (texProp) {
-      const decoded = JSON.parse(Buffer.from(texProp.value, "base64").toString("utf8"));
-      skinUrl = decoded.textures?.SKIN?.url;
-      if (decoded.textures?.SKIN?.metadata?.model === "slim") {
-        model = "slim";
+  let resolvedExactName = username.trim();
+  let uuid;
+  for (const lookupUrl of [
+    `https://api.minecraftservices.com/minecraft/profile/lookup/name/${encodeURIComponent(safeName)}`,
+    `https://api.mojang.com/users/profiles/minecraft/${encodeURIComponent(safeName)}`
+  ]) {
+    try {
+      const profile = await fetchJson(lookupUrl, 12e3);
+      if (profile?.id) {
+        uuid = profile.id;
+        resolvedExactName = profile.name || resolvedExactName;
+        break;
       }
-      capeUrl = decoded.textures?.CAPE?.url;
+    } catch {
     }
-  } catch {
-    const ashcon = await fetchJson(`https://api.ashcon.app/mojang/v2/user/${encodeURIComponent(safeName)}`, 12e3);
-    skinUrl = ashcon.textures?.skin?.url;
-    capeUrl = ashcon.textures?.cape?.url;
-    if (ashcon.textures?.slim) {
-      model = "slim";
+  }
+  if (uuid) {
+    try {
+      const session = await fetchJson(`https://sessionserver.mojang.com/session/minecraft/profile/${encodeURIComponent(uuid)}`, 12e3);
+      const texProp = session.properties.find((p) => p.name === "textures");
+      if (texProp) {
+        const decoded = JSON.parse(Buffer.from(texProp.value, "base64").toString("utf8"));
+        skinUrl = decoded.textures?.SKIN?.url;
+        if (decoded.textures?.SKIN?.metadata?.model === "slim") {
+          model = "slim";
+        }
+        capeUrl = decoded.textures?.CAPE?.url;
+      }
+    } catch {
     }
   }
   if (!skinUrl) {
-    throw new Error(`Could not resolve skin texture for Mojang player "${username}"`);
+    try {
+      const ashcon = await fetchJson(`https://api.ashcon.app/mojang/v2/user/${encodeURIComponent(safeName)}`, 12e3);
+      skinUrl = ashcon.textures?.skin?.url;
+      capeUrl = ashcon.textures?.cape?.url;
+      if (ashcon.username)
+        resolvedExactName = ashcon.username;
+      if (ashcon.textures?.slim) {
+        model = "slim";
+      }
+    } catch {
+    }
+  }
+  if (!skinUrl) {
+    throw new Error(`Could not find a Minecraft Java Edition account named "${username}" via Mojang API.`);
   }
   const png = await downloadBuffer(skinUrl);
   assertPng(png, `player:${username}`);
   await fsp11.writeFile(pngPath, png);
   let cape;
-  if (capeUrl) {
+  const capeCandidates = [
+    ...capeUrl ? [capeUrl] : [],
+    `http://s.optifine.net/capes/${encodeURIComponent(resolvedExactName)}.png`
+  ];
+  for (const candidateUrl of capeCandidates) {
     try {
-      const capeBuf = await downloadBuffer(capeUrl);
+      const capeBuf = await downloadBuffer(candidateUrl, 8e3);
       assertPng(capeBuf, `player:${username} cape`);
       await fsp11.writeFile(capePath, capeBuf);
       cape = capeBuf;
+      break;
     } catch {
     }
   }
@@ -3780,6 +3812,14 @@ async function resolveCapePngBase64(capeSpec, options) {
   const trimmed = capeSpec.trim();
   if (trimmed.toLowerCase().startsWith("preset:")) {
     return generatePresetCapePng(trimmed.slice(7)).toString("base64");
+  }
+  if (trimmed.toLowerCase().startsWith("player:")) {
+    const playerName = trimmed.slice(7).trim();
+    const res = await fetchMojangPlayerSkin(playerName, options?.paths ?? getSpyglassPaths());
+    if (!res.cape) {
+      throw new Error(`Player "${playerName}" does not have a Mojang or OptiFine cape.`);
+    }
+    return res.cape.toString("base64");
   }
   if (trimmed.startsWith("url:") || /^https?:\/\//i.test(trimmed)) {
     const url = trimmed.startsWith("url:") ? trimmed.slice(4) : trimmed;
@@ -4532,6 +4572,7 @@ var INTERACTIVE_ACTION_SCHEMAS = [
     lookAt: Vec3Schema.optional(),
     durationMs: z3.number().int().min(0).max(6e4).default(0),
     easing: z3.enum(["linear", "ease_in_out", "ease_out"]).default("ease_in_out"),
+    sprint: z3.boolean().optional(),
     pose: NpcPoseSchema.optional(),
     name: z3.string().optional(),
     showNameTag: z3.boolean().optional(),
@@ -5295,6 +5336,7 @@ var SpyglassSessionManager = class {
           lookAt: action.lookAt,
           durationMs: action.durationMs,
           easing: action.easing,
+          sprint: action.sprint,
           pose: action.pose,
           name: action.name,
           showNameTag: action.showNameTag,

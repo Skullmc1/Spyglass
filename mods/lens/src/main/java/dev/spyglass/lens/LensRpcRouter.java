@@ -1777,6 +1777,7 @@ public final class LensRpcRouter {
         long durationMs = params.has("durationMs") && !params.get("durationMs").isJsonNull()
                 ? params.get("durationMs").getAsLong() : 0L;
         String easing = getOptionalString(params, "easing");
+        Boolean sprint = getOptionalBoolean(params, "sprint");
         String pose = getOptionalString(params, "pose");
         String name = getOptionalString(params, "name");
         Boolean showNameTag = getOptionalBoolean(params, "showNameTag");
@@ -1786,7 +1787,7 @@ public final class LensRpcRouter {
 
         LensNpcEntity npc = LensNpcManager.updateNpc(
                 client, id, x, y, z, yaw, pitch, headYaw, lookAt,
-                durationMs, easing, pose, name, showNameTag, equipment, swingArm
+                durationMs, easing, sprint, pose, name, showNameTag, equipment, swingArm
         );
         JsonObject res = new JsonObject();
         res.addProperty("id", npc.getNpcId());

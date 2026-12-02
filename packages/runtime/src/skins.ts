@@ -372,51 +372,79 @@ async function fetchMojangPlayerSkin(
   let skinUrl: string | undefined;
   let capeUrl: string | undefined;
   let model: SkinModel = "classic";
+  let resolvedExactName = username.trim();
 
-  // 1. Primary: Official Mojang API
-  try {
-    const profile = await fetchJson<{ id: string; name: string }>(
-      `https://api.mojang.com/users/profiles/minecraft/${encodeURIComponent(safeName)}`,
-      12_000,
-    );
-    const session = await fetchJson<{
-      properties: Array<{ name: string; value: string }>;
-    }>(
-      `https://sessionserver.mojang.com/session/minecraft/profile/${encodeURIComponent(profile.id)}`,
-      12_000,
-    );
-    const texProp = session.properties.find((p) => p.name === "textures");
-    if (texProp) {
-      const decoded = JSON.parse(Buffer.from(texProp.value, "base64").toString("utf8")) as {
-        textures?: {
-          SKIN?: { url?: string; metadata?: { model?: string } };
-          CAPE?: { url?: string };
-        };
-      };
-      skinUrl = decoded.textures?.SKIN?.url;
-      if (decoded.textures?.SKIN?.metadata?.model === "slim") {
-        model = "slim";
+  // 1. Primary: Official Mojang Minecraft Services API (with legacy api.mojang.com fallback)
+  let uuid: string | undefined;
+  for (const lookupUrl of [
+    `https://api.minecraftservices.com/minecraft/profile/lookup/name/${encodeURIComponent(safeName)}`,
+    `https://api.mojang.com/users/profiles/minecraft/${encodeURIComponent(safeName)}`,
+  ]) {
+    try {
+      const profile = await fetchJson<{ id: string; name: string }>(lookupUrl, 12_000);
+      if (profile?.id) {
+        uuid = profile.id;
+        resolvedExactName = profile.name || resolvedExactName;
+        break;
       }
-      capeUrl = decoded.textures?.CAPE?.url;
+    } catch {
+      // try next endpoint
     }
-  } catch {
-    // Fall back to Ashcon API
-    const ashcon = await fetchJson<{
-      textures?: {
-        slim?: boolean;
-        skin?: { url?: string };
-        cape?: { url?: string };
-      };
-    }>(`https://api.ashcon.app/mojang/v2/user/${encodeURIComponent(safeName)}`, 12_000);
-    skinUrl = ashcon.textures?.skin?.url;
-    capeUrl = ashcon.textures?.cape?.url;
-    if (ashcon.textures?.slim) {
-      model = "slim";
+  }
+
+  if (uuid) {
+    try {
+      const session = await fetchJson<{
+        properties: Array<{ name: string; value: string }>;
+      }>(
+        `https://sessionserver.mojang.com/session/minecraft/profile/${encodeURIComponent(uuid)}`,
+        12_000,
+      );
+      const texProp = session.properties.find((p) => p.name === "textures");
+      if (texProp) {
+        const decoded = JSON.parse(Buffer.from(texProp.value, "base64").toString("utf8")) as {
+          textures?: {
+            SKIN?: { url?: string; metadata?: { model?: string } };
+            CAPE?: { url?: string };
+          };
+        };
+        skinUrl = decoded.textures?.SKIN?.url;
+        if (decoded.textures?.SKIN?.metadata?.model === "slim") {
+          model = "slim";
+        }
+        capeUrl = decoded.textures?.CAPE?.url;
+      }
+    } catch {
+      // fall through to Ashcon fallback
     }
   }
 
   if (!skinUrl) {
-    throw new Error(`Could not resolve skin texture for Mojang player "${username}"`);
+    // 2. Fallback: Ashcon Mojang proxy API
+    try {
+      const ashcon = await fetchJson<{
+        username?: string;
+        textures?: {
+          slim?: boolean;
+          skin?: { url?: string };
+          cape?: { url?: string };
+        };
+      }>(`https://api.ashcon.app/mojang/v2/user/${encodeURIComponent(safeName)}`, 12_000);
+      skinUrl = ashcon.textures?.skin?.url;
+      capeUrl = ashcon.textures?.cape?.url;
+      if (ashcon.username) resolvedExactName = ashcon.username;
+      if (ashcon.textures?.slim) {
+        model = "slim";
+      }
+    } catch {
+      // handled below
+    }
+  }
+
+  if (!skinUrl) {
+    throw new Error(
+      `Could not find a Minecraft Java Edition account named "${username}" via Mojang API.`,
+    );
   }
 
   const png = await downloadBuffer(skinUrl);
@@ -424,14 +452,19 @@ async function fetchMojangPlayerSkin(
   await fsp.writeFile(pngPath, png);
 
   let cape: Buffer | undefined;
-  if (capeUrl) {
+  const capeCandidates = [
+    ...(capeUrl ? [capeUrl] : []),
+    `http://s.optifine.net/capes/${encodeURIComponent(resolvedExactName)}.png`,
+  ];
+  for (const candidateUrl of capeCandidates) {
     try {
-      const capeBuf = await downloadBuffer(capeUrl);
+      const capeBuf = await downloadBuffer(candidateUrl, 8_000);
       assertPng(capeBuf, `player:${username} cape`);
       await fsp.writeFile(capePath, capeBuf);
       cape = capeBuf;
+      break;
     } catch {
-      // optional cape failure shouldn't fail skin load
+      // optional cape failure or no OptiFine cape
     }
   }
 
@@ -452,6 +485,14 @@ export async function resolveCapePngBase64(
   const trimmed = capeSpec.trim();
   if (trimmed.toLowerCase().startsWith("preset:")) {
     return generatePresetCapePng(trimmed.slice(7)).toString("base64");
+  }
+  if (trimmed.toLowerCase().startsWith("player:")) {
+    const playerName = trimmed.slice(7).trim();
+    const res = await fetchMojangPlayerSkin(playerName, options?.paths ?? getSpyglassPaths());
+    if (!res.cape) {
+      throw new Error(`Player "${playerName}" does not have a Mojang or OptiFine cape.`);
+    }
+    return res.cape.toString("base64");
   }
   if (trimmed.startsWith("url:") || /^https?:\/\//i.test(trimmed)) {
     const url = trimmed.startsWith("url:") ? trimmed.slice(4) : trimmed;

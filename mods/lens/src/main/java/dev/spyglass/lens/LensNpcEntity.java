@@ -14,6 +14,7 @@ public final class LensNpcEntity extends RemotePlayer {
     private boolean nameTagVisible = true;
 
     private boolean moving = false;
+    private boolean sprintingMove = false;
     private double moveStartX;
     private double moveStartY;
     private double moveStartZ;
@@ -66,6 +67,8 @@ public final class LensNpcEntity extends RemotePlayer {
 
     public void snapPose(double x, double y, double z, float yaw, float pitch, Float headYaw) {
         this.moving = false;
+        this.sprintingMove = false;
+        this.setSprinting(false);
         this.setPos(x, y, z);
         this.xo = x;
         this.yo = y;
@@ -80,6 +83,7 @@ public final class LensNpcEntity extends RemotePlayer {
         this.yBodyRot = yaw;
         this.yBodyRotO = yaw;
         this.walkAnimation.stop();
+        this.avatarState().tick(this.position(), Vec3.ZERO);
     }
 
     public void startMove(
@@ -89,7 +93,8 @@ public final class LensNpcEntity extends RemotePlayer {
             Float targetYaw,
             Float targetPitch,
             long durationMs,
-            String easing
+            String easing,
+            boolean sprint
     ) {
         this.moveStartX = this.getX();
         this.moveStartY = this.getY();
@@ -115,6 +120,8 @@ public final class LensNpcEntity extends RemotePlayer {
         this.moveStartNanos = System.nanoTime();
         this.moveDurationNanos = Math.max(1L, durationMs) * 1_000_000L;
         this.moveEasing = easing != null ? easing : "ease_in_out";
+        this.sprintingMove = sprint;
+        this.setSprinting(sprint);
         this.moving = true;
     }
 
@@ -167,6 +174,7 @@ public final class LensNpcEntity extends RemotePlayer {
             double ny = Mth.lerp(t, this.moveStartY, this.moveEndY);
             double nz = Mth.lerp(t, this.moveStartZ, this.moveEndZ);
             double dx = nx - this.getX();
+            double dy = ny - this.getY();
             double dz = nz - this.getZ();
             this.setPos(nx, ny, nz);
 
@@ -178,16 +186,21 @@ public final class LensNpcEntity extends RemotePlayer {
             this.setXRot(pitch);
 
             float stepDist = (float) Math.hypot(dx, dz);
-            float walkSpeed = Math.min(stepDist * 4.5f, 1.0f);
-            this.walkAnimation.update(walkSpeed, 0.4f, 1.0f);
+            float walkSpeed = Math.min(stepDist * (this.sprintingMove ? 6.5f : 4.5f), 1.0f);
+            this.walkAnimation.update(walkSpeed, 0.4f, this.sprintingMove ? 1.35f : 1.0f);
+            this.avatarState().addWalkDistance(stepDist * 0.6f);
+            this.avatarState().tick(this.position(), new Vec3(dx, dy, dz));
 
             if (rawT >= 1.0) {
                 this.moving = false;
+                this.sprintingMove = false;
+                this.setSprinting(false);
                 this.setPos(this.moveEndX, this.moveEndY, this.moveEndZ);
                 this.walkAnimation.update(0.0f, 0.4f, 1.0f);
             }
         } else {
             this.walkAnimation.update(0.0f, 0.4f, 1.0f);
+            this.avatarState().tick(this.position(), Vec3.ZERO);
         }
 
         if (this.lookAtTarget != null) {

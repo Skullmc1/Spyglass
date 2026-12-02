@@ -108,6 +108,7 @@ public final class LensNpcManager {
             Vec3 lookAt,
             long durationMs,
             String easing,
+            Boolean sprint,
             String poseName,
             String name,
             Boolean showNameTag,
@@ -125,7 +126,7 @@ public final class LensNpcManager {
             double ty = y != null ? y : npc.getY();
             double tz = z != null ? z : npc.getZ();
             if (durationMs > 0) {
-                npc.startMove(tx, ty, tz, yaw, pitch, durationMs, easing);
+                npc.startMove(tx, ty, tz, yaw, pitch, durationMs, easing, Boolean.TRUE.equals(sprint));
             } else {
                 npc.snapPose(
                         tx,

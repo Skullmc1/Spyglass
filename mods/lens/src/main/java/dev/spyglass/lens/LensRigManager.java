@@ -164,6 +164,26 @@ public final class LensRigManager {
     private static void evaluatePreset(String preset, double t, boolean loop, Map<Bone, BonePose> out) {
         double phase = loop ? t : Math.min(t, 1.5);
         switch (preset) {
+            case "walk" -> {
+                float swing = (float) Math.cos(phase * 6.8);
+                float bob = (float) Math.abs(Math.sin(phase * 6.8)) * 0.45f;
+                out.put(Bone.RIGHT_LEG, BonePose.rot(swing * 40.0f, 0.0f, 0.0f));
+                out.put(Bone.LEFT_LEG, BonePose.rot(-swing * 40.0f, 0.0f, 0.0f));
+                out.put(Bone.RIGHT_ARM, BonePose.rot(-swing * 32.0f, 0.0f, 3.0f));
+                out.put(Bone.LEFT_ARM, BonePose.rot(swing * 32.0f, 0.0f, -3.0f));
+                out.put(Bone.BODY, BonePose.rotPos(2.0f, 0.0f, 0.0f, null, bob, null));
+                out.put(Bone.HEAD, BonePose.rotPos(0.0f, 0.0f, 0.0f, null, bob, null));
+            }
+            case "run" -> {
+                float swing = (float) Math.cos(phase * 10.6);
+                float bob = (float) Math.abs(Math.sin(phase * 10.6)) * 0.9f;
+                out.put(Bone.RIGHT_LEG, BonePose.rot(swing * 62.0f, 0.0f, 0.0f));
+                out.put(Bone.LEFT_LEG, BonePose.rot(-swing * 62.0f, 0.0f, 0.0f));
+                out.put(Bone.RIGHT_ARM, BonePose.rot(-swing * 56.0f - 8.0f, 0.0f, 8.0f));
+                out.put(Bone.LEFT_ARM, BonePose.rot(swing * 56.0f - 8.0f, 0.0f, -8.0f));
+                out.put(Bone.BODY, BonePose.rotPos(10.0f, 0.0f, 0.0f, null, bob, null));
+                out.put(Bone.HEAD, BonePose.rotPos(-5.0f, 0.0f, 0.0f, null, bob, null));
+            }
             case "wave" -> {
                 float waveZ = 15.0f + (float) Math.sin(phase * 8.5) * 26.0f;
                 out.put(Bone.RIGHT_ARM, BonePose.rot(-155.0f, 0.0f, waveZ));

@@ -312,6 +312,8 @@ export const RigBonesSchema = z.object({
 export type RigBones = z.infer<typeof RigBonesSchema>;
 
 export const RigPresetSchema = z.enum([
+  "walk",
+  "run",
   "wave",
   "point",
   "salute",
@@ -416,6 +418,7 @@ export const UpdateNpcParamsSchema = z.object({
   lookAt: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional(),
   durationMs: z.number().int().min(0).max(60_000).default(0),
   easing: z.enum(["linear", "ease_in_out", "ease_out"]).default("ease_in_out"),
+  sprint: z.boolean().optional(),
   pose: NpcPoseSchema.optional(),
   name: z.string().optional(),
   showNameTag: z.boolean().optional(),
