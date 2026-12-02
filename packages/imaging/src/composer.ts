@@ -126,47 +126,53 @@ export async function renderTitleCardPng(
   height: number,
   spec: TitleCardSpec,
 ): Promise<Buffer> {
-  const bg =
-    spec.backdrop === "dark_studio"
-      ? `<rect width="${width}" height="${height}" fill="#0b1120"/>`
-      : `<defs>
-          <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="#090d1a"/>
-            <stop offset="50%" stop-color="#172038"/>
-            <stop offset="100%" stop-color="#1e1b4b"/>
-          </linearGradient>
-          <radialGradient id="glow" cx="50%" cy="46%" r="55%">
-            <stop offset="0%" stop-color="rgba(56,189,248,0.22)"/>
-            <stop offset="100%" stop-color="rgba(56,189,248,0)"/>
-          </radialGradient>
-        </defs>
-        <rect width="${width}" height="${height}" fill="url(#bg)"/>
-        <rect width="${width}" height="${height}" fill="url(#glow)"/>`;
+  const isFlat = spec.backdrop === "dark_studio";
+  const bg = isFlat
+    ? `<rect width="${width}" height="${height}" fill="#09090b"/>`
+    : `<defs>
+        <linearGradient id="onyxBg" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#09090b"/>
+          <stop offset="52%" stop-color="#111114"/>
+          <stop offset="100%" stop-color="#070709"/>
+        </linearGradient>
+        <radialGradient id="onyxGlow" cx="50%" cy="46%" r="58%">
+          <stop offset="0%" stop-color="rgba(255,255,255,0.065)"/>
+          <stop offset="55%" stop-color="rgba(255,255,255,0.015)"/>
+          <stop offset="100%" stop-color="rgba(0,0,0,0)"/>
+        </radialGradient>
+        <radialGradient id="vignette" cx="50%" cy="50%" r="72%">
+          <stop offset="60%" stop-color="rgba(0,0,0,0)"/>
+          <stop offset="100%" stop-color="rgba(0,0,0,0.45)"/>
+        </radialGradient>
+      </defs>
+      <rect width="${width}" height="${height}" fill="url(#onyxBg)"/>
+      <rect width="${width}" height="${height}" fill="url(#onyxGlow)"/>
+      <rect width="${width}" height="${height}" fill="url(#vignette)"/>`;
 
-  const titleSize = Math.max(32, Math.round(height * 0.075));
-  const subSize = Math.max(16, Math.round(height * 0.032));
-  const cy = Math.round(height * 0.5);
+  const titleSize = Math.max(34, Math.round(height * 0.072));
+  const subSize = Math.max(16, Math.round(height * 0.028));
+  const cy = Math.round(height * (spec.subtitle ? 0.49 : 0.52));
   const parts: string[] = [];
 
   if (spec.badge) {
-    const bw = Math.max(110, Math.round(spec.badge.length * 9.5 + 36));
-    const bh = 32;
+    const badgeFont = Math.max(11, Math.round(height * 0.017));
+    const bw = Math.max(88, Math.round(spec.badge.length * (badgeFont * 0.72) + 34));
+    const bh = Math.max(28, Math.round(badgeFont * 2.2));
     const bx = Math.round((width - bw) / 2);
-    const by = cy - titleSize - 42;
+    const by = cy - titleSize - Math.round(bh * 0.85);
     parts.push(
-      `<rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="16" fill="rgba(15,23,42,0.85)" stroke="#38bdf8" stroke-width="1.5"/>`,
-      `<text x="${width / 2}" y="${by + 21}" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="14" font-weight="700" letter-spacing="1.2" fill="#7dd3fc">${escapeXml(spec.badge.toUpperCase())}</text>`,
+      `<rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="${Math.round(bh / 2)}" fill="#141418" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>`,
+      `<text x="${width / 2}" y="${by + Math.round(bh * 0.64)}" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="${badgeFont}" font-weight="600" letter-spacing="1.6" fill="#a1a1aa">${escapeXml(spec.badge.toUpperCase())}</text>`,
     );
   }
 
   parts.push(
-    `<text x="${width / 2}" y="${cy}" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="${titleSize}" font-weight="800" fill="#f8fafc">${escapeXml(spec.title)}</text>`,
-    `<rect x="${Math.round(width * 0.42)}" y="${cy + 16}" width="${Math.round(width * 0.16)}" height="3" rx="1.5" fill="#38bdf8"/>`,
+    `<text x="${width / 2}" y="${cy}" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="${titleSize}" font-weight="700" letter-spacing="-0.8" fill="#fafafa">${escapeXml(spec.title)}</text>`,
   );
 
   if (spec.subtitle) {
     parts.push(
-      `<text x="${width / 2}" y="${cy + 24 + subSize + 10}" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="${subSize}" font-weight="500" fill="#cbd5e1">${escapeXml(spec.subtitle)}</text>`,
+      `<text x="${width / 2}" y="${cy + Math.round(subSize * 1.9)}" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="${subSize}" font-weight="400" letter-spacing="0.2" fill="#a1a1aa">${escapeXml(spec.subtitle)}</text>`,
     );
   }
 
@@ -179,41 +185,61 @@ export async function renderLowerThirdPng(
   height: number,
   spec: { title?: string; subtitle?: string; badge?: string },
 ): Promise<Buffer> {
-  const padX = Math.round(width * 0.035);
-  const padBottom = Math.round(height * 0.055);
-  const titleSize = Math.max(20, Math.round(height * 0.034));
-  const subSize = Math.max(13, Math.round(height * 0.02));
-  const titleText = spec.title ?? "";
-  const subText = spec.subtitle ?? "";
-  const longest = Math.max(titleText.length * titleSize * 0.56, subText.length * subSize * 0.56, 180);
-  const boxW = Math.min(Math.round(width * 0.65), Math.round(longest + 56));
-  const boxH = (spec.title ? titleSize + 14 : 0) + (spec.subtitle ? subSize + 10 : 0) + (spec.badge ? 26 : 0) + 22;
+  const padX = Math.round(width * 0.036);
+  const padBottom = Math.round(height * 0.052);
+  const innerX = Math.max(20, Math.round(width * 0.018));
+  const innerY = Math.max(16, Math.round(height * 0.022));
+  const badgeSize = Math.max(11, Math.round(height * 0.0155));
+  const titleSize = Math.max(20, Math.round(height * 0.032));
+  const subSize = Math.max(13, Math.round(height * 0.019));
+
+  const titleW = (spec.title?.length ?? 0) * titleSize * 0.56;
+  const subW = (spec.subtitle?.length ?? 0) * subSize * 0.54;
+  const badgeW = (spec.badge?.length ?? 0) * badgeSize * 0.72;
+  const contentW = Math.max(titleW, subW, badgeW, 180);
+  const boxW = Math.min(Math.round(width * 0.64), Math.round(contentW + innerX * 2 + 12));
+
+  let contentH = 0;
+  if (spec.badge) contentH += badgeSize + 8;
+  if (spec.title) contentH += titleSize + (spec.subtitle ? 8 : 0);
+  if (spec.subtitle) contentH += subSize + 2;
+  const boxH = Math.round(contentH + innerY * 2);
+
   const bx = padX;
   const by = height - padBottom - boxH;
+  const textX = bx + innerX;
 
   const lines: string[] = [];
-  let cursorY = by + 18;
+  let cursorY = by + innerY;
   if (spec.badge) {
     lines.push(
-      `<text x="${bx + 20}" y="${cursorY + 10}" font-family="'Segoe UI', system-ui, sans-serif" font-size="12" font-weight="700" letter-spacing="1.2" fill="#38bdf8">${escapeXml(spec.badge.toUpperCase())}</text>`,
+      `<text x="${textX}" y="${cursorY + badgeSize - 1}" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="${badgeSize}" font-weight="600" letter-spacing="1.6" fill="#a1a1aa">${escapeXml(spec.badge.toUpperCase())}</text>`,
     );
-    cursorY += 22;
+    cursorY += badgeSize + 8;
   }
   if (spec.title) {
     lines.push(
-      `<text x="${bx + 20}" y="${cursorY + titleSize - 4}" font-family="'Segoe UI', system-ui, sans-serif" font-size="${titleSize}" font-weight="700" fill="#f8fafc">${escapeXml(spec.title)}</text>`,
+      `<text x="${textX}" y="${cursorY + titleSize - 3}" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="${titleSize}" font-weight="600" letter-spacing="-0.3" fill="#fafafa">${escapeXml(spec.title)}</text>`,
     );
     cursorY += titleSize + 8;
   }
   if (spec.subtitle) {
     lines.push(
-      `<text x="${bx + 20}" y="${cursorY + subSize - 2}" font-family="'Segoe UI', system-ui, sans-serif" font-size="${subSize}" font-weight="500" fill="#cbd5e1">${escapeXml(spec.subtitle)}</text>`,
+      `<text x="${textX}" y="${cursorY + subSize - 1}" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="${subSize}" font-weight="400" letter-spacing="0.1" fill="#a1a1aa">${escapeXml(spec.subtitle)}</text>`,
     );
   }
 
   const svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
-    <rect x="${bx}" y="${by}" width="${boxW}" height="${boxH}" rx="10" fill="rgba(2,6,23,0.78)" stroke="rgba(255,255,255,0.16)" stroke-width="1.2"/>
-    <rect x="${bx}" y="${by + 10}" width="4" height="${boxH - 20}" rx="2" fill="#38bdf8"/>
+    <defs>
+      <linearGradient id="onyxCard" x1="0%" y1="0%" x2="0%" y2="100%">
+        <stop offset="0%" stop-color="rgba(24,24,27,0.88)"/>
+        <stop offset="100%" stop-color="rgba(9,9,11,0.92)"/>
+      </linearGradient>
+      <filter id="onyxShadow" x="-12%" y="-18%" width="124%" height="145%">
+        <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#000000" flood-opacity="0.5"/>
+      </filter>
+    </defs>
+    <rect x="${bx}" y="${by}" width="${boxW}" height="${boxH}" rx="12" fill="url(#onyxCard)" stroke="rgba(255,255,255,0.11)" stroke-width="1" filter="url(#onyxShadow)"/>
     ${lines.join("\n")}
   </svg>`;
   return sharp(Buffer.from(svg, "utf8")).png().toBuffer();
@@ -358,7 +384,7 @@ export async function composeVideo(options: ComposeVideoOptions): Promise<Compos
       chain.push(p.speed !== 1 ? `setpts=(PTS-STARTPTS)/${p.speed.toFixed(4)}` : "setpts=PTS-STARTPTS");
       chain.push(`fps=${fps}`);
       chain.push(`scale=${width}:${height}:force_original_aspect_ratio=decrease:flags=lanczos`);
-      chain.push(`pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=#090d1a`);
+      chain.push(`pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=#09090b`);
       chain.push("setsar=1");
       chain.push("format=yuva420p");
 

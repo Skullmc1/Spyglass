@@ -598,15 +598,15 @@ async function renderShowcaseCard(foregroundPng, options) {
     base = sharp6(blurred);
   } else if (backdrop === "dark_studio") {
     base = sharp6({
-      create: { width: cardW, height: cardH, channels: 4, background: { r: 15, g: 23, b: 42, alpha: 1 } }
+      create: { width: cardW, height: cardH, channels: 4, background: { r: 9, g: 9, b: 11, alpha: 1 } }
     });
   } else {
     const gradSvg = `<svg width="${cardW}" height="${cardH}" xmlns="http://www.w3.org/2000/svg">
       <defs>
         <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stop-color="#0f172a"/>
-          <stop offset="50%" stop-color="#1e293b"/>
-          <stop offset="100%" stop-color="#1e1b4b"/>
+          <stop offset="0%" stop-color="#09090b"/>
+          <stop offset="50%" stop-color="#141417"/>
+          <stop offset="100%" stop-color="#0a0a0c"/>
         </linearGradient>
       </defs>
       <rect width="${cardW}" height="${cardH}" fill="url(#bg)"/>
@@ -618,18 +618,18 @@ async function renderShowcaseCard(foregroundPng, options) {
   const shadowPad = 14;
   const headerSvgParts = [];
   if (options?.title) {
-    headerSvgParts.push(`<text x="${cardW / 2}" y="${padding + 22}" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="24" font-weight="700" fill="#f8fafc">${escapeXml3(options.title)}</text>`);
+    headerSvgParts.push(`<text x="${cardW / 2}" y="${padding + 22}" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="24" font-weight="700" letter-spacing="-0.4" fill="#fafafa">${escapeXml3(options.title)}</text>`);
   }
   if (options?.subtitle) {
-    headerSvgParts.push(`<text x="${cardW / 2}" y="${padding + 48}" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="14" font-weight="500" fill="#cbd5e1">${escapeXml3(options.subtitle)}</text>`);
+    headerSvgParts.push(`<text x="${cardW / 2}" y="${padding + 48}" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="400" fill="#a1a1aa">${escapeXml3(options.subtitle)}</text>`);
   }
   const chromeSvg = `<svg width="${cardW}" height="${cardH}" xmlns="http://www.w3.org/2000/svg">
     <defs>
       <filter id="shadow" x="-15%" y="-15%" width="130%" height="130%">
-        <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.55"/>
+        <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000000" flood-opacity="0.6"/>
       </filter>
     </defs>
-    <rect x="${fgLeft - 2}" y="${fgTop - 2}" width="${fgW + 4}" height="${fgH + 4}" rx="8" fill="#020617" filter="url(#shadow)" stroke="rgba(255,255,255,0.16)" stroke-width="1.5"/>
+    <rect x="${fgLeft - 1}" y="${fgTop - 1}" width="${fgW + 2}" height="${fgH + 2}" rx="10" fill="#09090b" filter="url(#shadow)" stroke="rgba(255,255,255,0.11)" stroke-width="1"/>
     ${headerSvgParts.join("\n")}
   </svg>`;
   const buffer = await base.composite([
@@ -647,30 +647,29 @@ function buildBackdropBuffer(width, height, backdrop) {
   }
   if (backdrop === "dark_studio") {
     return sharp6({
-      create: { width, height, channels: 4, background: { r: 15, g: 23, b: 42, alpha: 1 } }
+      create: { width, height, channels: 4, background: { r: 9, g: 9, b: 11, alpha: 1 } }
     });
   }
   const gradSvg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
     <defs>
       <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stop-color="#0f172a"/>
-        <stop offset="50%" stop-color="#1e293b"/>
-        <stop offset="100%" stop-color="#1e1b4b"/>
+        <stop offset="0%" stop-color="#09090b"/>
+        <stop offset="50%" stop-color="#141417"/>
+        <stop offset="100%" stop-color="#0a0a0c"/>
       </linearGradient>
     </defs>
     <rect width="${width}" height="${height}" fill="url(#bg)"/>
   </svg>`;
   return sharp6(Buffer.from(gradSvg, "utf8"));
 }
-function badgeSvg(label, x, y, align, accentColor) {
-  const approxW = Math.max(76, Math.round(label.length * 8.4 + 28));
+function badgeSvg(label, x, y, align, _accentColor) {
+  const approxW = Math.max(72, Math.round(label.length * 7.8 + 28));
   const h = 28;
   const rx = align === "right" ? x - approxW : x;
   return `
     <g>
-      <rect x="${rx}" y="${y}" width="${approxW}" height="${h}" rx="14" fill="rgba(2,6,23,0.82)" stroke="${accentColor}" stroke-width="1.4"/>
-      <circle cx="${rx + 12}" cy="${y + h / 2}" r="4" fill="${accentColor}"/>
-      <text x="${rx + 22}" y="${y + 19}" font-family="'Segoe UI', system-ui, sans-serif" font-size="13" font-weight="700" fill="#f8fafc">${escapeXml3(label)}</text>
+      <rect x="${rx}" y="${y}" width="${approxW}" height="${h}" rx="14" fill="rgba(9,9,11,0.84)" stroke="rgba(255,255,255,0.14)" stroke-width="1"/>
+      <text x="${rx + approxW / 2}" y="${y + 18.5}" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" letter-spacing="0.2" fill="#f4f4f5">${escapeXml3(label)}</text>
     </g>`;
 }
 async function renderComparisonCard(leftPng, rightPng, options) {
@@ -702,10 +701,10 @@ async function renderComparisonCard(leftPng, rightPng, options) {
   const cardH = frameH + padding * 2 + headerH;
   const headerParts = [];
   if (options?.title) {
-    headerParts.push(`<text x="${cardW / 2}" y="${padding + 20}" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="24" font-weight="700" fill="#f8fafc">${escapeXml3(options.title)}</text>`);
+    headerParts.push(`<text x="${cardW / 2}" y="${padding + 20}" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="24" font-weight="700" letter-spacing="-0.4" fill="#fafafa">${escapeXml3(options.title)}</text>`);
   }
   if (options?.subtitle) {
-    headerParts.push(`<text x="${cardW / 2}" y="${padding + 44}" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="14" font-weight="500" fill="#cbd5e1">${escapeXml3(options.subtitle)}</text>`);
+    headerParts.push(`<text x="${cardW / 2}" y="${padding + 44}" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="400" fill="#a1a1aa">${escapeXml3(options.subtitle)}</text>`);
   }
   const topY = padding + headerH;
   const base = buildBackdropBuffer(cardW, cardH, backdrop);
@@ -715,16 +714,16 @@ async function renderComparisonCard(leftPng, rightPng, options) {
     const chromeSvg2 = `<svg width="${cardW}" height="${cardH}" xmlns="http://www.w3.org/2000/svg">
       <defs>
         <filter id="shadow" x="-15%" y="-15%" width="130%" height="130%">
-          <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000000" flood-opacity="0.5"/>
+          <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.55"/>
         </filter>
       </defs>
-      <rect x="${leftX - 2}" y="${topY - 2}" width="${frameW + 4}" height="${frameH + 4}" rx="8" fill="#020617" filter="url(#shadow)" stroke="rgba(255,255,255,0.16)" stroke-width="1.5"/>
-      <rect x="${rightX - 2}" y="${topY - 2}" width="${frameW + 4}" height="${frameH + 4}" rx="8" fill="#020617" filter="url(#shadow)" stroke="rgba(255,255,255,0.16)" stroke-width="1.5"/>
+      <rect x="${leftX - 1}" y="${topY - 1}" width="${frameW + 2}" height="${frameH + 2}" rx="10" fill="#09090b" filter="url(#shadow)" stroke="rgba(255,255,255,0.11)" stroke-width="1"/>
+      <rect x="${rightX - 1}" y="${topY - 1}" width="${frameW + 2}" height="${frameH + 2}" rx="10" fill="#09090b" filter="url(#shadow)" stroke="rgba(255,255,255,0.11)" stroke-width="1"/>
       ${headerParts.join("\n")}
     </svg>`;
     const badgesSvg = `<svg width="${cardW}" height="${cardH}" xmlns="http://www.w3.org/2000/svg">
-      ${badgeSvg(leftLabel, leftX + 14, topY + 14, "left", "#38bdf8")}
-      ${badgeSvg(rightLabel, rightX + 14, topY + 14, "left", "#34d399")}
+      ${badgeSvg(leftLabel, leftX + 14, topY + 14, "left")}
+      ${badgeSvg(rightLabel, rightX + 14, topY + 14, "left")}
     </svg>`;
     const buffer2 = await base.composite([
       { input: Buffer.from(chromeSvg2, "utf8"), left: 0, top: 0 },
@@ -744,19 +743,19 @@ async function renderComparisonCard(leftPng, rightPng, options) {
   const chromeSvg = `<svg width="${cardW}" height="${cardH}" xmlns="http://www.w3.org/2000/svg">
     <defs>
       <filter id="shadow" x="-15%" y="-15%" width="130%" height="130%">
-        <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.55"/>
+        <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000000" flood-opacity="0.6"/>
       </filter>
     </defs>
-    <rect x="${frameX - 2}" y="${topY - 2}" width="${frameW + 4}" height="${frameH + 4}" rx="8" fill="#020617" filter="url(#shadow)" stroke="rgba(255,255,255,0.18)" stroke-width="1.5"/>
+    <rect x="${frameX - 1}" y="${topY - 1}" width="${frameW + 2}" height="${frameH + 2}" rx="10" fill="#09090b" filter="url(#shadow)" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
     ${headerParts.join("\n")}
   </svg>`;
   const overlaySvg = `<svg width="${cardW}" height="${cardH}" xmlns="http://www.w3.org/2000/svg">
-    <line x1="${dividerX}" y1="${topY}" x2="${dividerX}" y2="${topY + frameH}" stroke="#ffffff" stroke-width="2.5" stroke-opacity="0.92"/>
-    <circle cx="${dividerX}" cy="${handleY}" r="16" fill="rgba(2,6,23,0.86)" stroke="#ffffff" stroke-width="2"/>
-    <path d="M ${dividerX - 6} ${handleY} L ${dividerX - 2} ${handleY - 4} L ${dividerX - 2} ${handleY + 4} Z" fill="#ffffff"/>
-    <path d="M ${dividerX + 6} ${handleY} L ${dividerX + 2} ${handleY - 4} L ${dividerX + 2} ${handleY + 4} Z" fill="#ffffff"/>
-    ${badgeSvg(leftLabel, frameX + 14, topY + 14, "left", "#38bdf8")}
-    ${badgeSvg(rightLabel, frameX + frameW - 14, topY + 14, "right", "#34d399")}
+    <line x1="${dividerX}" y1="${topY}" x2="${dividerX}" y2="${topY + frameH}" stroke="rgba(255,255,255,0.82)" stroke-width="1.5"/>
+    <circle cx="${dividerX}" cy="${handleY}" r="15" fill="rgba(9,9,11,0.9)" stroke="rgba(255,255,255,0.28)" stroke-width="1.2"/>
+    <path d="M ${dividerX - 6} ${handleY} L ${dividerX - 2} ${handleY - 3.5} L ${dividerX - 2} ${handleY + 3.5} Z" fill="#f4f4f5"/>
+    <path d="M ${dividerX + 6} ${handleY} L ${dividerX + 2} ${handleY - 3.5} L ${dividerX + 2} ${handleY + 3.5} Z" fill="#f4f4f5"/>
+    ${badgeSvg(leftLabel, frameX + 14, topY + 14, "left")}
+    ${badgeSvg(rightLabel, frameX + frameW - 14, topY + 14, "right")}
   </svg>`;
   const buffer = await base.composite([
     { input: Buffer.from(chromeSvg, "utf8"), left: 0, top: 0 },
@@ -910,65 +909,93 @@ async function probeDurationSec(ffmpegExe, filePath) {
   return 2;
 }
 async function renderTitleCardPng(width, height, spec) {
-  const bg = spec.backdrop === "dark_studio" ? `<rect width="${width}" height="${height}" fill="#0b1120"/>` : `<defs>
-          <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="#090d1a"/>
-            <stop offset="50%" stop-color="#172038"/>
-            <stop offset="100%" stop-color="#1e1b4b"/>
-          </linearGradient>
-          <radialGradient id="glow" cx="50%" cy="46%" r="55%">
-            <stop offset="0%" stop-color="rgba(56,189,248,0.22)"/>
-            <stop offset="100%" stop-color="rgba(56,189,248,0)"/>
-          </radialGradient>
-        </defs>
-        <rect width="${width}" height="${height}" fill="url(#bg)"/>
-        <rect width="${width}" height="${height}" fill="url(#glow)"/>`;
-  const titleSize = Math.max(32, Math.round(height * 0.075));
-  const subSize = Math.max(16, Math.round(height * 0.032));
-  const cy = Math.round(height * 0.5);
+  const isFlat = spec.backdrop === "dark_studio";
+  const bg = isFlat ? `<rect width="${width}" height="${height}" fill="#09090b"/>` : `<defs>
+        <linearGradient id="onyxBg" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#09090b"/>
+          <stop offset="52%" stop-color="#111114"/>
+          <stop offset="100%" stop-color="#070709"/>
+        </linearGradient>
+        <radialGradient id="onyxGlow" cx="50%" cy="46%" r="58%">
+          <stop offset="0%" stop-color="rgba(255,255,255,0.065)"/>
+          <stop offset="55%" stop-color="rgba(255,255,255,0.015)"/>
+          <stop offset="100%" stop-color="rgba(0,0,0,0)"/>
+        </radialGradient>
+        <radialGradient id="vignette" cx="50%" cy="50%" r="72%">
+          <stop offset="60%" stop-color="rgba(0,0,0,0)"/>
+          <stop offset="100%" stop-color="rgba(0,0,0,0.45)"/>
+        </radialGradient>
+      </defs>
+      <rect width="${width}" height="${height}" fill="url(#onyxBg)"/>
+      <rect width="${width}" height="${height}" fill="url(#onyxGlow)"/>
+      <rect width="${width}" height="${height}" fill="url(#vignette)"/>`;
+  const titleSize = Math.max(34, Math.round(height * 0.072));
+  const subSize = Math.max(16, Math.round(height * 0.028));
+  const cy = Math.round(height * (spec.subtitle ? 0.49 : 0.52));
   const parts = [];
   if (spec.badge) {
-    const bw = Math.max(110, Math.round(spec.badge.length * 9.5 + 36));
-    const bh = 32;
+    const badgeFont = Math.max(11, Math.round(height * 0.017));
+    const bw = Math.max(88, Math.round(spec.badge.length * (badgeFont * 0.72) + 34));
+    const bh = Math.max(28, Math.round(badgeFont * 2.2));
     const bx = Math.round((width - bw) / 2);
-    const by = cy - titleSize - 42;
-    parts.push(`<rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="16" fill="rgba(15,23,42,0.85)" stroke="#38bdf8" stroke-width="1.5"/>`, `<text x="${width / 2}" y="${by + 21}" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="14" font-weight="700" letter-spacing="1.2" fill="#7dd3fc">${escapeXml4(spec.badge.toUpperCase())}</text>`);
+    const by = cy - titleSize - Math.round(bh * 0.85);
+    parts.push(`<rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="${Math.round(bh / 2)}" fill="#141418" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>`, `<text x="${width / 2}" y="${by + Math.round(bh * 0.64)}" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="${badgeFont}" font-weight="600" letter-spacing="1.6" fill="#a1a1aa">${escapeXml4(spec.badge.toUpperCase())}</text>`);
   }
-  parts.push(`<text x="${width / 2}" y="${cy}" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="${titleSize}" font-weight="800" fill="#f8fafc">${escapeXml4(spec.title)}</text>`, `<rect x="${Math.round(width * 0.42)}" y="${cy + 16}" width="${Math.round(width * 0.16)}" height="3" rx="1.5" fill="#38bdf8"/>`);
+  parts.push(`<text x="${width / 2}" y="${cy}" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="${titleSize}" font-weight="700" letter-spacing="-0.8" fill="#fafafa">${escapeXml4(spec.title)}</text>`);
   if (spec.subtitle) {
-    parts.push(`<text x="${width / 2}" y="${cy + 24 + subSize + 10}" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="${subSize}" font-weight="500" fill="#cbd5e1">${escapeXml4(spec.subtitle)}</text>`);
+    parts.push(`<text x="${width / 2}" y="${cy + Math.round(subSize * 1.9)}" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="${subSize}" font-weight="400" letter-spacing="0.2" fill="#a1a1aa">${escapeXml4(spec.subtitle)}</text>`);
   }
   const svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">${bg}${parts.join("\n")}</svg>`;
   return sharp7(Buffer.from(svg, "utf8")).png().toBuffer();
 }
 async function renderLowerThirdPng(width, height, spec) {
-  const padX = Math.round(width * 0.035);
-  const padBottom = Math.round(height * 0.055);
-  const titleSize = Math.max(20, Math.round(height * 0.034));
-  const subSize = Math.max(13, Math.round(height * 0.02));
-  const titleText = spec.title ?? "";
-  const subText = spec.subtitle ?? "";
-  const longest = Math.max(titleText.length * titleSize * 0.56, subText.length * subSize * 0.56, 180);
-  const boxW = Math.min(Math.round(width * 0.65), Math.round(longest + 56));
-  const boxH = (spec.title ? titleSize + 14 : 0) + (spec.subtitle ? subSize + 10 : 0) + (spec.badge ? 26 : 0) + 22;
+  const padX = Math.round(width * 0.036);
+  const padBottom = Math.round(height * 0.052);
+  const innerX = Math.max(20, Math.round(width * 0.018));
+  const innerY = Math.max(16, Math.round(height * 0.022));
+  const badgeSize = Math.max(11, Math.round(height * 0.0155));
+  const titleSize = Math.max(20, Math.round(height * 0.032));
+  const subSize = Math.max(13, Math.round(height * 0.019));
+  const titleW = (spec.title?.length ?? 0) * titleSize * 0.56;
+  const subW = (spec.subtitle?.length ?? 0) * subSize * 0.54;
+  const badgeW = (spec.badge?.length ?? 0) * badgeSize * 0.72;
+  const contentW = Math.max(titleW, subW, badgeW, 180);
+  const boxW = Math.min(Math.round(width * 0.64), Math.round(contentW + innerX * 2 + 12));
+  let contentH = 0;
+  if (spec.badge)
+    contentH += badgeSize + 8;
+  if (spec.title)
+    contentH += titleSize + (spec.subtitle ? 8 : 0);
+  if (spec.subtitle)
+    contentH += subSize + 2;
+  const boxH = Math.round(contentH + innerY * 2);
   const bx = padX;
   const by = height - padBottom - boxH;
+  const textX = bx + innerX;
   const lines = [];
-  let cursorY = by + 18;
+  let cursorY = by + innerY;
   if (spec.badge) {
-    lines.push(`<text x="${bx + 20}" y="${cursorY + 10}" font-family="'Segoe UI', system-ui, sans-serif" font-size="12" font-weight="700" letter-spacing="1.2" fill="#38bdf8">${escapeXml4(spec.badge.toUpperCase())}</text>`);
-    cursorY += 22;
+    lines.push(`<text x="${textX}" y="${cursorY + badgeSize - 1}" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="${badgeSize}" font-weight="600" letter-spacing="1.6" fill="#a1a1aa">${escapeXml4(spec.badge.toUpperCase())}</text>`);
+    cursorY += badgeSize + 8;
   }
   if (spec.title) {
-    lines.push(`<text x="${bx + 20}" y="${cursorY + titleSize - 4}" font-family="'Segoe UI', system-ui, sans-serif" font-size="${titleSize}" font-weight="700" fill="#f8fafc">${escapeXml4(spec.title)}</text>`);
+    lines.push(`<text x="${textX}" y="${cursorY + titleSize - 3}" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="${titleSize}" font-weight="600" letter-spacing="-0.3" fill="#fafafa">${escapeXml4(spec.title)}</text>`);
     cursorY += titleSize + 8;
   }
   if (spec.subtitle) {
-    lines.push(`<text x="${bx + 20}" y="${cursorY + subSize - 2}" font-family="'Segoe UI', system-ui, sans-serif" font-size="${subSize}" font-weight="500" fill="#cbd5e1">${escapeXml4(spec.subtitle)}</text>`);
+    lines.push(`<text x="${textX}" y="${cursorY + subSize - 1}" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="${subSize}" font-weight="400" letter-spacing="0.1" fill="#a1a1aa">${escapeXml4(spec.subtitle)}</text>`);
   }
   const svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
-    <rect x="${bx}" y="${by}" width="${boxW}" height="${boxH}" rx="10" fill="rgba(2,6,23,0.78)" stroke="rgba(255,255,255,0.16)" stroke-width="1.2"/>
-    <rect x="${bx}" y="${by + 10}" width="4" height="${boxH - 20}" rx="2" fill="#38bdf8"/>
+    <defs>
+      <linearGradient id="onyxCard" x1="0%" y1="0%" x2="0%" y2="100%">
+        <stop offset="0%" stop-color="rgba(24,24,27,0.88)"/>
+        <stop offset="100%" stop-color="rgba(9,9,11,0.92)"/>
+      </linearGradient>
+      <filter id="onyxShadow" x="-12%" y="-18%" width="124%" height="145%">
+        <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#000000" flood-opacity="0.5"/>
+      </filter>
+    </defs>
+    <rect x="${bx}" y="${by}" width="${boxW}" height="${boxH}" rx="12" fill="url(#onyxCard)" stroke="rgba(255,255,255,0.11)" stroke-width="1" filter="url(#onyxShadow)"/>
     ${lines.join("\n")}
   </svg>`;
   return sharp7(Buffer.from(svg, "utf8")).png().toBuffer();
@@ -1086,7 +1113,7 @@ async function composeVideo(options) {
       chain.push(p.speed !== 1 ? `setpts=(PTS-STARTPTS)/${p.speed.toFixed(4)}` : "setpts=PTS-STARTPTS");
       chain.push(`fps=${fps}`);
       chain.push(`scale=${width}:${height}:force_original_aspect_ratio=decrease:flags=lanczos`);
-      chain.push(`pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=#090d1a`);
+      chain.push(`pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=#09090b`);
       chain.push("setsar=1");
       chain.push("format=yuva420p");
       const baseLabel = `vbase${i}`;

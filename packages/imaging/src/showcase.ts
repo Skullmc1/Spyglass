@@ -67,15 +67,15 @@ export async function renderShowcaseCard(
     base = sharp(blurred);
   } else if (backdrop === "dark_studio") {
     base = sharp({
-      create: { width: cardW, height: cardH, channels: 4, background: { r: 15, g: 23, b: 42, alpha: 1 } },
+      create: { width: cardW, height: cardH, channels: 4, background: { r: 9, g: 9, b: 11, alpha: 1 } },
     });
   } else {
     const gradSvg = `<svg width="${cardW}" height="${cardH}" xmlns="http://www.w3.org/2000/svg">
       <defs>
         <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stop-color="#0f172a"/>
-          <stop offset="50%" stop-color="#1e293b"/>
-          <stop offset="100%" stop-color="#1e1b4b"/>
+          <stop offset="0%" stop-color="#09090b"/>
+          <stop offset="50%" stop-color="#141417"/>
+          <stop offset="100%" stop-color="#0a0a0c"/>
         </linearGradient>
       </defs>
       <rect width="${cardW}" height="${cardH}" fill="url(#bg)"/>
@@ -86,27 +86,27 @@ export async function renderShowcaseCard(
   const fgLeft = padding;
   const fgTop = padding + headerH;
 
-  // Soft drop shadow + subtle border + optional title SVG
+  // Soft drop shadow + subtle hairline border + optional title SVG
   const shadowPad = 14;
   const headerSvgParts: string[] = [];
   if (options?.title) {
     headerSvgParts.push(
-      `<text x="${cardW / 2}" y="${padding + 22}" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="24" font-weight="700" fill="#f8fafc">${escapeXml(options.title)}</text>`,
+      `<text x="${cardW / 2}" y="${padding + 22}" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="24" font-weight="700" letter-spacing="-0.4" fill="#fafafa">${escapeXml(options.title)}</text>`,
     );
   }
   if (options?.subtitle) {
     headerSvgParts.push(
-      `<text x="${cardW / 2}" y="${padding + 48}" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="14" font-weight="500" fill="#cbd5e1">${escapeXml(options.subtitle)}</text>`,
+      `<text x="${cardW / 2}" y="${padding + 48}" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="400" fill="#a1a1aa">${escapeXml(options.subtitle)}</text>`,
     );
   }
 
   const chromeSvg = `<svg width="${cardW}" height="${cardH}" xmlns="http://www.w3.org/2000/svg">
     <defs>
       <filter id="shadow" x="-15%" y="-15%" width="130%" height="130%">
-        <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.55"/>
+        <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000000" flood-opacity="0.6"/>
       </filter>
     </defs>
-    <rect x="${fgLeft - 2}" y="${fgTop - 2}" width="${fgW + 4}" height="${fgH + 4}" rx="8" fill="#020617" filter="url(#shadow)" stroke="rgba(255,255,255,0.16)" stroke-width="1.5"/>
+    <rect x="${fgLeft - 1}" y="${fgTop - 1}" width="${fgW + 2}" height="${fgH + 2}" rx="10" fill="#09090b" filter="url(#shadow)" stroke="rgba(255,255,255,0.11)" stroke-width="1"/>
     ${headerSvgParts.join("\n")}
   </svg>`;
 
@@ -155,15 +155,15 @@ function buildBackdropBuffer(
   }
   if (backdrop === "dark_studio") {
     return sharp({
-      create: { width, height, channels: 4, background: { r: 15, g: 23, b: 42, alpha: 1 } },
+      create: { width, height, channels: 4, background: { r: 9, g: 9, b: 11, alpha: 1 } },
     });
   }
   const gradSvg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
     <defs>
       <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stop-color="#0f172a"/>
-        <stop offset="50%" stop-color="#1e293b"/>
-        <stop offset="100%" stop-color="#1e1b4b"/>
+        <stop offset="0%" stop-color="#09090b"/>
+        <stop offset="50%" stop-color="#141417"/>
+        <stop offset="100%" stop-color="#0a0a0c"/>
       </linearGradient>
     </defs>
     <rect width="${width}" height="${height}" fill="url(#bg)"/>
@@ -176,16 +176,15 @@ function badgeSvg(
   x: number,
   y: number,
   align: "left" | "right",
-  accentColor: string,
+  _accentColor?: string,
 ): string {
-  const approxW = Math.max(76, Math.round(label.length * 8.4 + 28));
+  const approxW = Math.max(72, Math.round(label.length * 7.8 + 28));
   const h = 28;
   const rx = align === "right" ? x - approxW : x;
   return `
     <g>
-      <rect x="${rx}" y="${y}" width="${approxW}" height="${h}" rx="14" fill="rgba(2,6,23,0.82)" stroke="${accentColor}" stroke-width="1.4"/>
-      <circle cx="${rx + 12}" cy="${y + h / 2}" r="4" fill="${accentColor}"/>
-      <text x="${rx + 22}" y="${y + 19}" font-family="'Segoe UI', system-ui, sans-serif" font-size="13" font-weight="700" fill="#f8fafc">${escapeXml(label)}</text>
+      <rect x="${rx}" y="${y}" width="${approxW}" height="${h}" rx="14" fill="rgba(9,9,11,0.84)" stroke="rgba(255,255,255,0.14)" stroke-width="1"/>
+      <text x="${rx + approxW / 2}" y="${y + 18.5}" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" letter-spacing="0.2" fill="#f4f4f5">${escapeXml(label)}</text>
     </g>`;
 }
 
@@ -235,12 +234,12 @@ export async function renderComparisonCard(
   const headerParts: string[] = [];
   if (options?.title) {
     headerParts.push(
-      `<text x="${cardW / 2}" y="${padding + 20}" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="24" font-weight="700" fill="#f8fafc">${escapeXml(options.title)}</text>`,
+      `<text x="${cardW / 2}" y="${padding + 20}" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="24" font-weight="700" letter-spacing="-0.4" fill="#fafafa">${escapeXml(options.title)}</text>`,
     );
   }
   if (options?.subtitle) {
     headerParts.push(
-      `<text x="${cardW / 2}" y="${padding + 44}" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="14" font-weight="500" fill="#cbd5e1">${escapeXml(options.subtitle)}</text>`,
+      `<text x="${cardW / 2}" y="${padding + 44}" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="400" fill="#a1a1aa">${escapeXml(options.subtitle)}</text>`,
     );
   }
 
@@ -253,16 +252,16 @@ export async function renderComparisonCard(
     const chromeSvg = `<svg width="${cardW}" height="${cardH}" xmlns="http://www.w3.org/2000/svg">
       <defs>
         <filter id="shadow" x="-15%" y="-15%" width="130%" height="130%">
-          <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000000" flood-opacity="0.5"/>
+          <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.55"/>
         </filter>
       </defs>
-      <rect x="${leftX - 2}" y="${topY - 2}" width="${frameW + 4}" height="${frameH + 4}" rx="8" fill="#020617" filter="url(#shadow)" stroke="rgba(255,255,255,0.16)" stroke-width="1.5"/>
-      <rect x="${rightX - 2}" y="${topY - 2}" width="${frameW + 4}" height="${frameH + 4}" rx="8" fill="#020617" filter="url(#shadow)" stroke="rgba(255,255,255,0.16)" stroke-width="1.5"/>
+      <rect x="${leftX - 1}" y="${topY - 1}" width="${frameW + 2}" height="${frameH + 2}" rx="10" fill="#09090b" filter="url(#shadow)" stroke="rgba(255,255,255,0.11)" stroke-width="1"/>
+      <rect x="${rightX - 1}" y="${topY - 1}" width="${frameW + 2}" height="${frameH + 2}" rx="10" fill="#09090b" filter="url(#shadow)" stroke="rgba(255,255,255,0.11)" stroke-width="1"/>
       ${headerParts.join("\n")}
     </svg>`;
     const badgesSvg = `<svg width="${cardW}" height="${cardH}" xmlns="http://www.w3.org/2000/svg">
-      ${badgeSvg(leftLabel, leftX + 14, topY + 14, "left", "#38bdf8")}
-      ${badgeSvg(rightLabel, rightX + 14, topY + 14, "left", "#34d399")}
+      ${badgeSvg(leftLabel, leftX + 14, topY + 14, "left")}
+      ${badgeSvg(rightLabel, rightX + 14, topY + 14, "left")}
     </svg>`;
 
     const buffer = await base
@@ -295,20 +294,20 @@ export async function renderComparisonCard(
   const chromeSvg = `<svg width="${cardW}" height="${cardH}" xmlns="http://www.w3.org/2000/svg">
     <defs>
       <filter id="shadow" x="-15%" y="-15%" width="130%" height="130%">
-        <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.55"/>
+        <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000000" flood-opacity="0.6"/>
       </filter>
     </defs>
-    <rect x="${frameX - 2}" y="${topY - 2}" width="${frameW + 4}" height="${frameH + 4}" rx="8" fill="#020617" filter="url(#shadow)" stroke="rgba(255,255,255,0.18)" stroke-width="1.5"/>
+    <rect x="${frameX - 1}" y="${topY - 1}" width="${frameW + 2}" height="${frameH + 2}" rx="10" fill="#09090b" filter="url(#shadow)" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
     ${headerParts.join("\n")}
   </svg>`;
 
   const overlaySvg = `<svg width="${cardW}" height="${cardH}" xmlns="http://www.w3.org/2000/svg">
-    <line x1="${dividerX}" y1="${topY}" x2="${dividerX}" y2="${topY + frameH}" stroke="#ffffff" stroke-width="2.5" stroke-opacity="0.92"/>
-    <circle cx="${dividerX}" cy="${handleY}" r="16" fill="rgba(2,6,23,0.86)" stroke="#ffffff" stroke-width="2"/>
-    <path d="M ${dividerX - 6} ${handleY} L ${dividerX - 2} ${handleY - 4} L ${dividerX - 2} ${handleY + 4} Z" fill="#ffffff"/>
-    <path d="M ${dividerX + 6} ${handleY} L ${dividerX + 2} ${handleY - 4} L ${dividerX + 2} ${handleY + 4} Z" fill="#ffffff"/>
-    ${badgeSvg(leftLabel, frameX + 14, topY + 14, "left", "#38bdf8")}
-    ${badgeSvg(rightLabel, frameX + frameW - 14, topY + 14, "right", "#34d399")}
+    <line x1="${dividerX}" y1="${topY}" x2="${dividerX}" y2="${topY + frameH}" stroke="rgba(255,255,255,0.82)" stroke-width="1.5"/>
+    <circle cx="${dividerX}" cy="${handleY}" r="15" fill="rgba(9,9,11,0.9)" stroke="rgba(255,255,255,0.28)" stroke-width="1.2"/>
+    <path d="M ${dividerX - 6} ${handleY} L ${dividerX - 2} ${handleY - 3.5} L ${dividerX - 2} ${handleY + 3.5} Z" fill="#f4f4f5"/>
+    <path d="M ${dividerX + 6} ${handleY} L ${dividerX + 2} ${handleY - 3.5} L ${dividerX + 2} ${handleY + 3.5} Z" fill="#f4f4f5"/>
+    ${badgeSvg(leftLabel, frameX + 14, topY + 14, "left")}
+    ${badgeSvg(rightLabel, frameX + frameW - 14, topY + 14, "right")}
   </svg>`;
 
   const buffer = await base
