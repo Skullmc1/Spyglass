@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { composeVideo, diffImages, renderComparisonCard } from "@spyglass/imaging";
-import { RunActionSchema, SpyglassSessionManager } from "./session.js";
+import { ExtraPlayerConfigSchema, RunActionSchema, SpyglassSessionManager } from "./session.js";
 import { runShotfile } from "./shotfile.js";
 
 export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
@@ -21,7 +21,15 @@ export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) 
       loader: z
         .enum(["paper", "fabric", "neoforge"])
         .optional()
-        .describe("Target loader: 'paper' (default, Paper server + warm Fabric Lens client), 'fabric' (Fabric singleplayer mod), or 'neoforge' (NeoForge singleplayer mod)"),
+        .describe("Target loader: 'paper' (default, Paper server + warm Fabric Lens client), 'fabric' (Fabric mod), or 'neoforge' (NeoForge mod)"),
+      mode: z
+        .enum(["auto", "singleplayer", "server"])
+        .optional()
+        .describe("Session topology for Fabric/NeoForge: 'auto' (singleplayer solo, dedicated server when players are added), 'singleplayer', or 'server' (real Fabric/NeoForge dedicated server)"),
+      players: z
+        .array(ExtraPlayerConfigSchema)
+        .optional()
+        .describe("Optional extra player clients to spawn & connect as separate multi-POV clients (automatically enables dedicated server mode on Paper/Fabric/NeoForge)"),
       pluginJar: z.string().optional().describe("Path to the primary plugin JAR (when loader='paper')"),
       extraPlugins: z.array(z.string()).optional().describe("Optional dependency plugin JAR paths (when loader='paper')"),
       modJar: z.string().optional().describe("Path to the primary mod JAR (when loader='fabric' or 'neoforge')"),
@@ -81,6 +89,8 @@ export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) 
             ];
             const res = await manager.start({
               loader: args.loader,
+              mode: args.mode,
+              players: args.players,
               pluginJars,
               modJars,
               mcVersion: args.mcVersion,
@@ -139,11 +149,13 @@ export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) 
 
   server.tool(
     "spyglass_inspect",
-    "Inspect current in-game structured telemetry (open GUI slots & lore, scoreboard, bossbars, title, actionbar, recent chat, nearby display entities, lint findings, and server errors) without taking a screenshot.",
-    {},
-    async () => {
+    "Inspect current in-game structured telemetry (open GUI slots & lore, scoreboard, bossbars, title, actionbar, recent chat, nearby display entities, lint findings, and server errors) without taking a screenshot. Pass actor='<id>' to inspect an extra player's POV.",
+    {
+      actor: z.string().optional().describe("Player actor ID or username to inspect (defaults to 'main')"),
+    },
+    async (args) => {
       try {
-        const res = await manager.inspect();
+        const res = await manager.inspect(args.actor);
         return {
           content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
         };

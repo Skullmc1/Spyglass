@@ -80,6 +80,9 @@ Follow this tight loop whenever you edit a plugin's GUI, lore, tooltips, chat/Mi
 Manage the local Paper 26.3 + warm Fabric Lens session, OR a singleplayer Fabric 26.3 / NeoForge 26.3 mod session.
 - `action`: `"start" | "deploy" | "reload" | "status" | "stop"`
 - `loader`: `"paper"` (default), `"fabric"`, or `"neoforge"`
+- `mode`: `"auto"` (default: singleplayer solo, dedicated server when `players` are provided), `"singleplayer"`, or `"server"` (real Fabric/NeoForge dedicated server)
+- `players`: optional array of extra multi-POV player clients (`[{ id, username, skin?, skinModel?, cape?, displayName?, showNameTag?, op?, width?, height? }]`) — each runs as a separate hidden client connected to the same Paper/Fabric/NeoForge server
+- `username`, `skin`, `skinModel`, `cape`, `displayName`, `showNameTag`: main player identity & appearance (`skin` supports local `.png`, `player:<mojangIGN>` auto-fetching both skin & Mojang/OptiFine cape, `url:...`, or `preset:knight|mage|merchant|cyber|royal|explorer`)
 - `pluginJar`: path to primary Paper plugin `.jar` (when `loader: "paper"`)
 - `extraPlugins`: optional array of Paper dependency plugin `.jar` paths
 - `modJar`: path to primary Fabric/NeoForge mod `.jar` (when `loader: "fabric" | "neoforge"`)
@@ -136,8 +139,16 @@ Supported `actions` entries:
 | `update_npc` | `id, x?, y?, z?, yaw?, pitch?, headYaw?, lookAt?, durationMs?, easing?, pose?, name?, showNameTag?, equipment?, swingArm?: "main"\|"off", wait?` | Move (with smooth walk cycle), re-equip, re-pose, or animate an existing NPC |
 | `remove_npc` | `id?` | Remove a specific NPC or all NPCs |
 | `rig` | `target?: "self"\|"<name>"\|"npc:<id>", preset?: "walk"\|"run"\|"wave"\|"point"\|"salute"\|"cheer"\|"sit"\|"combat_stance"\|"idle_breathe"\|"crossed_arms"\|"bow"\|"t_pose"\|"dab", mode?: "set"\|"add", durationMs?, easing?, loop?, bones?: {head,body,rightArm,leftArm,rightLeg,leftLeg}` | Pose or smoothly animate skeletal limbs (degrees) on any player or NPC (armor & held items follow automatically) |
-| `clear_rig` | `target?` | Clear skeletal rig override(s) and return to vanilla animation |
-| `capture` | `name, region?, padding?, hideHud?, hideHand?, hoverSlots?, hoverShift?, overlay?: "none"\|"slot_indices", checkMissingTextures?, showcaseCard?` | Capture a PNG (`full`, `gui`, `chat`, `scoreboard`, `hotbar`, `title`, `actionbar`), optional `slot_indices` overlay, optional `hoverSlots` contact sheet (with optional `hoverShift: true`), and/or optional `showcaseCard` |
+| `clear_rig` | `actor?, target?` | Clear skeletal rig override(s) and return to vanilla animation |
+| `move_to` | `actor?, x, y?, z, sprint?, sneak?, autoJump?, lookAt?, lookAtEntity?, stopDistance?, timeoutMs?, wait?` | Steer a real player client (`main` or extra player) smoothly to `(x, z)` using native Minecraft movement |
+| `player_input` | `actor?, forward?, strafe?, sprint?, sneak?, jump?, yaw?, pitch?, lookAt?, lookAtEntity?, durationMs?, stop?, wait?` | Hold direct WASD/sprint/sneak/jump/look inputs on a real player client |
+| `look_at` | `actor?, x?, y?, z?, target?: "<player>\|npc:<id>"` | Aim a real player client at coordinates, another player, or an NPC |
+| `swing_hand` | `actor?, hand?: "main"\|"off"` | Swing a real player's main/off hand (synced to all other clients) |
+| `chat` | `actor?, message: string` | Send a chat message as a real player client |
+| `add_player` | `id, username, skin?, skinModel?, cape?, displayName?, showNameTag?, op?, width?, height?` | Dynamically spawn & connect an additional hidden multi-POV player client mid-session (auto-syncs all skins, NPCs & rigs) |
+| `remove_player` | `id: string` | Disconnect & stop an extra multi-POV player client |
+| `parallel` | `tracks: [{ actor?, delayMs?, steps: [...] }]` | Run multiple player/NPC script tracks concurrently in parallel |
+| `capture` | `actor?, name, region?, padding?, hideHud?, hideHand?, hoverSlots?, hoverShift?, overlay?: "none"\|"slot_indices", checkMissingTextures?, showcaseCard?` | Capture a PNG from `main` or any extra player's POV (`actor`), with optional `slot_indices` overlay, `hoverSlots` contact sheet, and/or `showcaseCard` |
 
 #### `spyglass_inspect`
 Returns live `ClientState` (`player`, `screen` with slots/lore/model data, `scoreboard`, `bossbars`, `title`, `actionbar`, `recentChat`, `nearbyDisplays`), `serverErrors`, and `lintFindings` without capturing pixels.

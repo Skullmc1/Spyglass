@@ -35,14 +35,16 @@ import {
   findLocalLensJar,
   getSpyglassPaths,
   ManagedMinecraftClient,
+  provisionFabricServer,
   provisionForLoader,
   ProvisionLoaderResult,
+  provisionNeoForgeServer,
   provisionShowcaseMods,
   resolveShaderPack,
   resolveSkinSpec,
   SpyglassLoader,
 } from "@spyglass/runtime";
-import { ManagedPaperServer } from "@spyglass/server";
+import { ManagedGameServer, ManagedModServer, ManagedPaperServer } from "@spyglass/server";
 
 const Vec3Schema = z.object({
   x: z.number(),
@@ -99,23 +101,40 @@ const TitleCardSchema = z.object({
   backgroundImage: z.string().optional(),
 });
 
+export const ExtraPlayerConfigSchema = z.object({
+  id: z.string().min(1),
+  username: z.string().min(1).max(16),
+  skin: z.string().min(1).optional(),
+  skinModel: SkinModelSchema.optional(),
+  cape: z.string().min(1).optional(),
+  displayName: z.string().optional(),
+  showNameTag: z.boolean().optional(),
+  op: z.boolean().default(false),
+  width: z.number().int().min(320).max(3840).optional(),
+  height: z.number().int().min(240).max(2160).optional(),
+});
+export type ExtraPlayerConfig = z.input<typeof ExtraPlayerConfigSchema>;
+
 const INTERACTIVE_ACTION_SCHEMAS = [
-  z.object({ type: z.literal("command"), command: z.string().min(1) }),
+  z.object({ type: z.literal("command"), actor: z.string().optional(), command: z.string().min(1) }),
   z.object({ type: z.literal("console"), command: z.string().min(1) }),
   z.object({ type: z.literal("wait"), ms: z.number().int().min(10).max(30_000) }),
   z.object({
     type: z.literal("wait_ready"),
+    actor: z.string().optional(),
     settleFrames: z.number().int().min(1).max(60).optional(),
     timeoutMs: z.number().int().positive().optional(),
   }),
   z.object({
     type: z.literal("wait_for"),
+    actor: z.string().optional(),
     event: z.enum(["gui_open", "gui_close", "chat", "title", "actionbar"]),
     contains: z.string().optional(),
     timeoutMs: z.number().int().positive().default(10_000),
   }),
   z.object({
     type: z.literal("click_slot"),
+    actor: z.string().optional(),
     slot: z.number().int().nonnegative(),
     button: z
       .enum(["left", "right", "shift_left", "shift_right", "middle", "drop"])
@@ -123,20 +142,23 @@ const INTERACTIVE_ACTION_SCHEMAS = [
   }),
   z.object({
     type: z.literal("hover_slot"),
+    actor: z.string().optional(),
     slot: z.number().int().nonnegative(),
     shift: z.boolean().default(false),
     ctrl: z.boolean().default(false),
     alt: z.boolean().default(false),
   }),
-  z.object({ type: z.literal("clear_hover") }),
-  z.object({ type: z.literal("close_screen") }),
+  z.object({ type: z.literal("clear_hover"), actor: z.string().optional() }),
+  z.object({ type: z.literal("close_screen"), actor: z.string().optional() }),
   z.object({
     type: z.literal("use_item"),
+    actor: z.string().optional(),
     hand: z.enum(["main", "off"]).default("main"),
     slot: z.number().int().min(0).max(8).optional(),
   }),
   z.object({
     type: z.literal("interact_block"),
+    actor: z.string().optional(),
     x: z.number().int(),
     y: z.number().int(),
     z: z.number().int(),
@@ -146,6 +168,7 @@ const INTERACTIVE_ACTION_SCHEMAS = [
   }),
   z.object({
     type: z.literal("click_widget"),
+    actor: z.string().optional(),
     index: z.number().int().nonnegative().optional(),
     label: z.string().min(1).optional(),
     x: z.number().optional(),
@@ -154,6 +177,7 @@ const INTERACTIVE_ACTION_SCHEMAS = [
   }),
   z.object({
     type: z.literal("type_text"),
+    actor: z.string().optional(),
     text: z.string(),
     widgetIndex: z.number().int().nonnegative().optional(),
     widgetLabel: z.string().min(1).optional(),
@@ -162,14 +186,16 @@ const INTERACTIVE_ACTION_SCHEMAS = [
   }),
   z.object({
     type: z.literal("press_key"),
+    actor: z.string().optional(),
     key: z.string().min(1),
     shift: z.boolean().default(false),
     ctrl: z.boolean().default(false),
     alt: z.boolean().default(false),
   }),
-  z.object({ type: z.literal("clear_chat") }),
+  z.object({ type: z.literal("clear_chat"), actor: z.string().optional() }),
   z.object({
     type: z.literal("camera"),
+    actor: z.string().optional(),
     x: z.number(),
     y: z.number(),
     z: z.number(),
@@ -181,6 +207,7 @@ const INTERACTIVE_ACTION_SCHEMAS = [
   }),
   z.object({
     type: z.literal("frame_box"),
+    actor: z.string().optional(),
     min: Vec3Schema,
     max: Vec3Schema,
     angle: FramingAngleSchema.default("three_quarter"),
@@ -189,13 +216,14 @@ const INTERACTIVE_ACTION_SCHEMAS = [
   }),
   z.object({
     type: z.literal("frame_display"),
+    actor: z.string().optional(),
     contains: z.string().optional(),
     angle: FramingAngleSchema.default("three_quarter"),
     fov: z.number().min(15).max(120).default(48),
     padding: z.number().min(0).max(2).default(0.45),
     boxRadius: z.number().positive().default(1.2),
   }),
-  z.object({ type: z.literal("reset_camera") }),
+  z.object({ type: z.literal("reset_camera"), actor: z.string().optional() }),
   z.object({
     type: z.literal("build_studio"),
     preset: z.enum(["pedestal", "plaza", "dark_void"]).default("pedestal"),
@@ -203,6 +231,7 @@ const INTERACTIVE_ACTION_SCHEMAS = [
   }),
   z.object({
     type: z.literal("set_skin"),
+    actor: z.string().optional(),
     target: z.string().min(1).default("self"),
     skin: z.string().min(1),
     model: SkinModelSchema.optional(),
@@ -212,10 +241,12 @@ const INTERACTIVE_ACTION_SCHEMAS = [
   }),
   z.object({
     type: z.literal("clear_skin"),
+    actor: z.string().optional(),
     target: z.string().optional(),
   }),
   z.object({
     type: z.literal("set_name"),
+    actor: z.string().optional(),
     target: z.string().min(1).default("self"),
     displayName: z.string().optional(),
     showNameTag: z.boolean().optional(),
@@ -273,6 +304,7 @@ const INTERACTIVE_ACTION_SCHEMAS = [
   }),
   z.object({
     type: z.literal("rig"),
+    actor: z.string().optional(),
     target: z.string().min(1).default("self"),
     preset: RigPresetSchema.optional(),
     mode: z.enum(["set", "add"]).default("set"),
@@ -283,7 +315,65 @@ const INTERACTIVE_ACTION_SCHEMAS = [
   }),
   z.object({
     type: z.literal("clear_rig"),
+    actor: z.string().optional(),
     target: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal("move_to"),
+    actor: z.string().optional(),
+    x: z.number(),
+    y: z.number().optional(),
+    z: z.number(),
+    sprint: z.boolean().default(false),
+    sneak: z.boolean().default(false),
+    autoJump: z.boolean().default(true),
+    lookAt: Vec3Schema.optional(),
+    lookAtEntity: z.string().optional(),
+    stopDistance: z.number().positive().default(0.45),
+    timeoutMs: z.number().int().min(100).max(120_000).default(15_000),
+    wait: z.boolean().default(true),
+  }),
+  z.object({
+    type: z.literal("player_input"),
+    actor: z.string().optional(),
+    forward: z.number().min(-1).max(1).optional(),
+    strafe: z.number().min(-1).max(1).optional(),
+    sprint: z.boolean().optional(),
+    sneak: z.boolean().optional(),
+    jump: z.boolean().optional(),
+    yaw: z.number().optional(),
+    pitch: z.number().optional(),
+    lookAt: Vec3Schema.optional(),
+    lookAtEntity: z.string().optional(),
+    durationMs: z.number().int().min(0).max(60_000).optional(),
+    stop: z.boolean().optional(),
+    wait: z.boolean().default(false),
+  }),
+  z.object({
+    type: z.literal("look_at"),
+    actor: z.string().optional(),
+    x: z.number().optional(),
+    y: z.number().optional(),
+    z: z.number().optional(),
+    target: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal("swing_hand"),
+    actor: z.string().optional(),
+    hand: z.enum(["main", "off"]).default("main"),
+  }),
+  z.object({
+    type: z.literal("chat"),
+    actor: z.string().optional(),
+    message: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal("add_player"),
+    ...ExtraPlayerConfigSchema.shape,
+  }),
+  z.object({
+    type: z.literal("remove_player"),
+    id: z.string().min(1),
   }),
 ] as const;
 
@@ -293,7 +383,20 @@ export type ClipStep = z.infer<typeof ClipStepSchema>;
 export const RunActionSchema = z.discriminatedUnion("type", [
   ...INTERACTIVE_ACTION_SCHEMAS,
   z.object({
+    type: z.literal("parallel"),
+    tracks: z
+      .array(
+        z.object({
+          actor: z.string().optional(),
+          delayMs: z.number().int().min(0).max(60_000).default(0),
+          steps: z.array(ClipStepSchema).min(1),
+        }),
+      )
+      .min(1),
+  }),
+  z.object({
     type: z.literal("record_orbit"),
+    actor: z.string().optional(),
     name: z.string().min(1),
     center: Vec3Schema.optional(),
     targetDisplay: z.string().optional(),
@@ -314,6 +417,7 @@ export const RunActionSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("record_path"),
+    actor: z.string().optional(),
     name: z.string().min(1),
     keyframes: z.array(CameraKeyframeSchema).min(2),
     lookAt: Vec3Schema.optional(),
@@ -339,6 +443,7 @@ export const RunActionSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("record_clip"),
+    actor: z.string().optional(),
     name: z.string().min(1),
     actions: z.array(ClipStepSchema).min(1),
     fps: z.number().int().min(2).max(60).default(30),
@@ -399,6 +504,7 @@ export const RunActionSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("capture"),
+    actor: z.string().optional(),
     name: z.string().min(1),
     region: CaptureRegionSchema.default("full"),
     padding: z.number().int().min(0).max(400).optional(),
@@ -450,6 +556,7 @@ export interface RunBatchResult {
 export interface SessionLifecycleResult {
   status: string;
   loader: SpyglassLoader;
+  mode?: "singleplayer" | "server";
   mcVersion: string;
   profile: "verify" | "showcase";
   shadersEnabled?: boolean;
@@ -458,6 +565,7 @@ export interface SessionLifecycleResult {
   worldName?: string | null;
   startupSeconds: number | null;
   playerName: string;
+  players?: Array<{ id: string; username: string; op: boolean }>;
   pluginJars: string[];
   modJars: string[];
   serverErrors: string[];
@@ -465,6 +573,7 @@ export interface SessionLifecycleResult {
 
 export interface StartSessionOptions {
   loader?: SpyglassLoader;
+  mode?: "auto" | "singleplayer" | "server";
   pluginJars?: string[];
   modJars?: string[];
   mcVersion?: string;
@@ -479,6 +588,7 @@ export interface StartSessionOptions {
   cape?: string;
   displayName?: string;
   showNameTag?: boolean;
+  players?: ExtraPlayerConfig[];
   instanceName?: string;
   profile?: "verify" | "showcase";
   shaders?: boolean;
@@ -570,11 +680,33 @@ function parseDefaultIdleTimeoutMs(): number {
   return Math.floor(parsed);
 }
 
+interface ExtraPlayerHandle {
+  id: string;
+  username: string;
+  client: ManagedMinecraftClient;
+  op: boolean;
+}
+
+interface SyncedSkinEntry {
+  pngBase64: string;
+  model: "classic" | "slim";
+  capeBase64?: string;
+  displayName?: string;
+  showNameTag?: boolean;
+}
+
+interface SyncedNameEntry {
+  displayName?: string;
+  showNameTag?: boolean;
+}
+
 export class SpyglassSessionManager {
   private env: ProvisionLoaderResult | null = null;
-  private server: ManagedPaperServer | null = null;
+  private server: ManagedGameServer | null = null;
   private client: ManagedMinecraftClient | null = null;
+  private extraPlayers = new Map<string, ExtraPlayerHandle>();
   private loader: SpyglassLoader = "paper";
+  private serverMode: "singleplayer" | "server" = "singleplayer";
   private pluginJars: string[] = [];
   private modJars: string[] = [];
   private mcVersion = DEFAULT_MC_VERSION;
@@ -590,9 +722,19 @@ export class SpyglassSessionManager {
   private windowWidth?: number;
   private windowHeight?: number;
   private windowVisible?: boolean;
+  private resolvedLensJarPath?: string;
+  private resolvedShowcaseModJars: string[] = [];
+  private resolvedShaderPackPath?: string;
+  private activeInstancePrefix = "mcp";
   private idleTimeoutMs: number;
   private idleTimer: NodeJS.Timeout | null = null;
   private activeOps = 0;
+
+  // Cross-POV visual state synced to all connected clients (and replayed to newly added players)
+  private syncedSkins = new Map<string, SyncedSkinEntry>();
+  private syncedNames = new Map<string, SyncedNameEntry>();
+  private syncedNpcs = new Map<string, Record<string, unknown>>();
+  private syncedRigs = new Map<string, Record<string, unknown>>();
 
   constructor(opts?: { idleTimeoutMs?: number }) {
     this.idleTimeoutMs = opts?.idleTimeoutMs ?? parseDefaultIdleTimeoutMs();
@@ -608,10 +750,10 @@ export class SpyglassSessionManager {
   private armIdleTimer(): void {
     this.clearIdleTimer();
     if (this.idleTimeoutMs <= 0 || this.activeOps > 0) return;
-    if (!this.client?.running && !this.server?.running) return;
+    if (!this.client?.running && !this.server?.running && this.extraPlayers.size === 0) return;
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
-      if (this.activeOps === 0 && (this.client?.running || this.server?.running)) {
+      if (this.activeOps === 0 && (this.client?.running || this.server?.running || this.extraPlayers.size > 0)) {
         void this.stop();
       }
     }, this.idleTimeoutMs);
@@ -630,7 +772,7 @@ export class SpyglassSessionManager {
   }
 
   get isActive(): boolean {
-    if (this.loader === "paper") {
+    if (this.serverMode === "server") {
       return Boolean(this.server?.isReady && this.client?.running && this.client.rpc.connected);
     }
     return Boolean(this.client?.running && this.client.rpc.connected);
@@ -644,15 +786,69 @@ export class SpyglassSessionManager {
     return this.username;
   }
 
+  private getAllClients(): Array<{ id: string; username: string; client: ManagedMinecraftClient }> {
+    const out: Array<{ id: string; username: string; client: ManagedMinecraftClient }> = [];
+    if (this.client?.running && this.client.rpc.connected) {
+      out.push({ id: "main", username: this.username, client: this.client });
+    }
+    for (const ep of this.extraPlayers.values()) {
+      if (ep.client.running && ep.client.rpc.connected) {
+        out.push({ id: ep.id, username: ep.username, client: ep.client });
+      }
+    }
+    return out;
+  }
+
+  private resolveActorClient(actor?: string): { id: string; username: string; client: ManagedMinecraftClient } {
+    this.assertReady();
+    if (!actor || actor === "main" || actor === "self" || actor.toLowerCase() === this.username.toLowerCase()) {
+      return { id: "main", username: this.username, client: this.client! };
+    }
+    const lower = actor.trim().toLowerCase();
+    for (const ep of this.extraPlayers.values()) {
+      if (ep.id.toLowerCase() === lower || ep.username.toLowerCase() === lower) {
+        if (!ep.client.running || !ep.client.rpc.connected) {
+          throw new Error(`Extra player "${actor}" is no longer connected.`);
+        }
+        return { id: ep.id, username: ep.username, client: ep.client };
+      }
+    }
+    const known = ["main", ...Array.from(this.extraPlayers.keys())].join(", ");
+    throw new Error(`Unknown player actor "${actor}". Active players: ${known}`);
+  }
+
+  private resolveCanonicalTarget(target: string | undefined, actor?: string): string {
+    const raw = (target ?? "self").trim();
+    if (!raw || raw.toLowerCase() === "self") {
+      return this.resolveActorClient(actor).username;
+    }
+    const lower = raw.toLowerCase();
+    if (lower === "main") return this.username;
+    for (const ep of this.extraPlayers.values()) {
+      if (ep.id.toLowerCase() === lower) return ep.username;
+    }
+    return raw;
+  }
+
+  private async broadcastRpc(method: "set_skin" | "clear_skin" | "set_name" | "spawn_npc" | "update_npc" | "remove_npc" | "set_rig" | "clear_rig", payload: Record<string, unknown>): Promise<void> {
+    const clients = this.getAllClients();
+    await Promise.all(
+      clients.map(({ client }) =>
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (client.rpc.call as any)(method, payload),
+      ),
+    );
+  }
+
   private getCapturedErrors(): string[] {
-    if (this.loader === "paper" && this.server) {
+    if (this.serverMode === "server" && this.server) {
       return this.server.capturedErrors;
     }
     return this.client?.capturedErrors ?? [];
   }
 
   private async sendServerCommand(command: string): Promise<void> {
-    if (this.loader === "paper" && this.server) {
+    if (this.serverMode === "server" && this.server) {
       this.server.sendCommand(command);
       return;
     }
@@ -663,14 +859,25 @@ export class SpyglassSessionManager {
     return {
       active: this.isActive,
       loader: this.loader,
+      mode: this.serverMode,
       mcVersion: this.mcVersion,
       profile: this.profile,
       shadersEnabled: this.shadersEnabled,
       serverRunning: this.server?.running ?? false,
       serverAddress: this.server?.address ?? null,
-      worldName: this.loader === "paper" ? null : this.worldName,
+      worldName: this.serverMode === "server" ? null : this.worldName,
       clientRunning: this.client?.running ?? false,
       rpcConnected: this.client?.rpc.connected ?? false,
+      players: [
+        ...(this.client
+          ? [{ id: "main", username: this.username, connected: this.client.rpc.connected }]
+          : []),
+        ...Array.from(this.extraPlayers.values()).map((p) => ({
+          id: p.id,
+          username: p.username,
+          connected: p.client.rpc.connected,
+        })),
+      ],
       pluginJars: this.pluginJars,
       modJars: this.modJars,
       resourcePacks: this.resourcePacks,
@@ -767,35 +974,69 @@ export class SpyglassSessionManager {
       const verTag = mcVersion === DEFAULT_MC_VERSION ? "" : `-${mcVersion}`;
       const instancePrefix = `${opts.instanceName ?? (profile === "showcase" ? "showcase" : "mcp")}${verTag}`;
       const background = opts.visible !== undefined ? !opts.visible : undefined;
+      const requestedExtraPlayers = (opts.players ?? []).map((p) => ExtraPlayerConfigSchema.parse(p));
+      const useDedicatedServer =
+        loader === "paper" ||
+        opts.mode === "server" ||
+        requestedExtraPlayers.length > 0;
+
+      this.serverMode = useDedicatedServer ? "server" : "singleplayer";
+      this.resolvedLensJarPath = lensJar;
+      this.resolvedShowcaseModJars = showcaseModJars;
+      this.resolvedShaderPackPath = resolvedShaderPackPath;
+      this.activeInstancePrefix = instancePrefix;
 
       try {
-        if (loader === "paper") {
-          this.server = await ManagedPaperServer.create({
-            java: this.env.java,
-            paperJar: this.env.paper!.jarPath,
-            workDir: path.join(this.env.paths.instancesDir, `${instancePrefix}-paper`),
-            pluginJars: resolvedPlugins,
-            resetWorld: opts.resetWorld,
-          });
+        if (useDedicatedServer) {
+          if (loader === "paper") {
+            this.server = await ManagedPaperServer.create({
+              java: this.env.java,
+              paperJar: this.env.paper!.jarPath,
+              workDir: path.join(this.env.paths.instancesDir, `${instancePrefix}-paper`),
+              pluginJars: resolvedPlugins,
+              resetWorld: opts.resetWorld,
+            });
+          } else if (loader === "fabric") {
+            const fabricSrv = await provisionFabricServer(this.env.paths, this.env.fabric!);
+            this.server = await ManagedModServer.create({
+              java: this.env.java,
+              serverRuntime: fabricSrv,
+              workDir: path.join(this.env.paths.instancesDir, `${instancePrefix}-fabric-server`),
+              modJars: resolvedMods,
+              resetWorld: opts.resetWorld,
+              worldType: this.worldType,
+            });
+          } else {
+            const nfSrv = await provisionNeoForgeServer(this.env.paths, this.env.java, this.env.neoforge!);
+            this.server = await ManagedModServer.create({
+              java: this.env.java,
+              serverRuntime: nfSrv,
+              workDir: path.join(this.env.paths.instancesDir, `${instancePrefix}-neoforge-server`),
+              modJars: resolvedMods,
+              resetWorld: opts.resetWorld,
+              worldType: this.worldType,
+            });
+          }
 
           this.client = await ManagedMinecraftClient.create({
             paths: this.env.paths,
             java: this.env.java,
             minecraft: this.env.minecraft,
-            loader: "fabric",
-            fabric: this.env.fabric!,
+            loader: clientLoader,
+            fabric: this.env.fabric,
+            neoforge: this.env.neoforge,
             lensModJar: lensJar,
-            extraModJars: showcaseModJars,
+            extraModJars: loader === "paper" ? showcaseModJars : [...resolvedMods, ...showcaseModJars],
             resourcePacks: resolvedResourcePacks,
             shaderPack: resolvedShaderPackPath,
             width: opts.width,
             height: opts.height,
             background,
             username: this.username,
-            instanceName: `${instancePrefix}-client`,
+            instanceName: `${instancePrefix}-${clientLoader}-client`,
           });
 
-          const [serverStart] = await Promise.all([this.server.start(), this.client.start()]);
+          const [serverStart] = await Promise.all([this.server.start(), this.client.start(90_000)]);
           const conn = await this.client.rpc.call(
             "connect",
             { host: "127.0.0.1", port: this.server.port, timeoutMs: 30_000 },
@@ -805,12 +1046,18 @@ export class SpyglassSessionManager {
           if (opts.opPlayer !== false) {
             this.server.sendCommand(`op ${this.username}`);
           }
-          await this.client.rpc.call("wait_ready", { settleFrames: 4, timeoutMs: 20_000 }, 25_000);
+          await this.client.rpc.call("wait_ready", { settleFrames: 4, timeoutMs: 25_000 }, 30_000);
           await this.applyInitialAppearance(opts);
+
+          // Spawn any initial extra players in parallel so multi-POV sessions boot fast!
+          if (requestedExtraPlayers.length > 0) {
+            await Promise.all(requestedExtraPlayers.map((p) => this.addPlayerInternal(p)));
+          }
 
           return {
             status: "ready",
             loader,
+            mode: "server",
             mcVersion,
             profile,
             shadersEnabled: shaders && showcaseModJars.length > 0,
@@ -818,13 +1065,21 @@ export class SpyglassSessionManager {
             serverAddress: this.server.address,
             startupSeconds: serverStart.startupSeconds ?? null,
             playerName: conn.playerName,
+            players: [
+              { id: "main", username: this.username, op: opts.opPlayer !== false },
+              ...Array.from(this.extraPlayers.values()).map((ep) => ({
+                id: ep.id,
+                username: ep.username,
+                op: ep.op,
+              })),
+            ],
             pluginJars: resolvedPlugins,
-            modJars: [],
+            modJars: resolvedMods,
             serverErrors: this.server.capturedErrors,
           };
         }
 
-        // Fabric or NeoForge singleplayer mod session
+        // Fabric or NeoForge solo singleplayer mod session
         const tStart = Date.now();
         this.client = await ManagedMinecraftClient.create({
           paths: this.env.paths,
@@ -861,6 +1116,7 @@ export class SpyglassSessionManager {
         return {
           status: "ready",
           loader,
+          mode: "singleplayer",
           mcVersion,
           profile,
           shadersEnabled: shaders && showcaseModJars.length > 0,
@@ -869,6 +1125,7 @@ export class SpyglassSessionManager {
           worldName: sp.worldName,
           startupSeconds: Number(((Date.now() - tStart) / 1000).toFixed(2)),
           playerName: sp.playerName,
+          players: [{ id: "main", username: this.username, op: true }],
           pluginJars: [],
           modJars: resolvedMods,
           serverErrors: this.client.capturedErrors,
@@ -954,14 +1211,154 @@ export class SpyglassSessionManager {
     });
   }
 
-  async inspect(): Promise<{ state: ClientState; serverErrors: string[]; lintFindings: LintFinding[] }> {
+  async inspect(actor?: string): Promise<{ state: ClientState; serverErrors: string[]; lintFindings: LintFinding[] }> {
     return this.withActivity(async () => {
-      this.assertReady();
-      const state = await this.client!.rpc.call("get_state", {});
+      const { client } = this.resolveActorClient(actor);
+      const state = await client.rpc.call("get_state", {});
       const serverErrors = this.getCapturedErrors();
       const lintFindings = lintClientState(state, serverErrors);
       return { state, serverErrors, lintFindings };
     });
+  }
+
+  async addPlayer(rawCfg: ExtraPlayerConfig): Promise<{ id: string; username: string; op: boolean }> {
+    return this.withActivity(async () => {
+      this.assertReady();
+      const cfg = ExtraPlayerConfigSchema.parse(rawCfg);
+      return this.addPlayerInternal(cfg);
+    });
+  }
+
+  async removePlayer(id: string): Promise<{ removed: boolean }> {
+    return this.withActivity(async () => {
+      const key = id.trim().toLowerCase();
+      const handle = this.extraPlayers.get(key);
+      if (!handle) {
+        return { removed: false };
+      }
+      this.extraPlayers.delete(key);
+      await handle.client.stop();
+      return { removed: true };
+    });
+  }
+
+  private async addPlayerInternal(cfg: z.output<typeof ExtraPlayerConfigSchema>): Promise<{ id: string; username: string; op: boolean }> {
+    if (this.serverMode !== "server" || !this.server || !this.env || !this.resolvedLensJarPath) {
+      throw new Error(
+        "Extra multi-POV players require a dedicated server session (loader='paper', or loader='fabric'/'neoforge' with mode='server' or players=[...]).",
+      );
+    }
+    const key = cfg.id.trim().toLowerCase();
+    if (key === "main" || key === "self") {
+      throw new Error(`Extra player id "${cfg.id}" is reserved for the main client.`);
+    }
+    const existing = this.extraPlayers.get(key);
+    if (existing) {
+      await existing.client.stop();
+      this.extraPlayers.delete(key);
+    }
+
+    const clientLoader: "fabric" | "neoforge" = this.loader === "neoforge" ? "neoforge" : "fabric";
+    const safeId = key.replace(/[^a-z0-9._-]/g, "_");
+    const background = this.windowVisible !== undefined ? !this.windowVisible : undefined;
+
+    const extraClient = await ManagedMinecraftClient.create({
+      paths: this.env.paths,
+      java: this.env.java,
+      minecraft: this.env.minecraft,
+      loader: clientLoader,
+      fabric: this.env.fabric,
+      neoforge: this.env.neoforge,
+      lensModJar: this.resolvedLensJarPath,
+      extraModJars:
+        this.loader === "paper"
+          ? this.resolvedShowcaseModJars
+          : [...this.modJars, ...this.resolvedShowcaseModJars],
+      resourcePacks: this.resourcePacks,
+      shaderPack: this.resolvedShaderPackPath,
+      width: cfg.width ?? this.windowWidth,
+      height: cfg.height ?? this.windowHeight,
+      background,
+      username: cfg.username,
+      instanceName: `${this.activeInstancePrefix}-player-${safeId}`,
+    });
+
+    try {
+      await extraClient.start(90_000);
+      await extraClient.rpc.call(
+        "connect",
+        { host: "127.0.0.1", port: this.server.port, timeoutMs: 30_000 },
+        35_000,
+      );
+      if (cfg.op) {
+        this.server.sendCommand(`op ${cfg.username}`);
+      }
+      await extraClient.rpc.call("wait_ready", { settleFrames: 4, timeoutMs: 25_000 }, 30_000);
+
+      this.extraPlayers.set(key, {
+        id: cfg.id,
+        username: cfg.username,
+        client: extraClient,
+        op: cfg.op,
+      });
+
+      // Catch the new client up with all existing skins, names, NPCs, and rigs
+      await this.replayVisualStateToClient(extraClient);
+
+      // Apply the new player's own skin/name across ALL connected clients
+      if (cfg.skin) {
+        const resolved = await resolveSkinSpec(cfg.skin, {
+          model: cfg.skinModel,
+          cape: cfg.cape,
+          paths: this.env.paths,
+        });
+        const entry: SyncedSkinEntry = {
+          pngBase64: resolved.pngBase64,
+          model: resolved.model,
+          capeBase64: resolved.capeBase64,
+          displayName: cfg.displayName,
+          showNameTag: cfg.showNameTag,
+        };
+        this.syncedSkins.set(cfg.username.toLowerCase(), entry);
+        await this.broadcastRpc("set_skin", {
+          target: cfg.username,
+          ...entry,
+        });
+      } else if (cfg.displayName !== undefined || cfg.showNameTag !== undefined) {
+        const entry: SyncedNameEntry = {
+          displayName: cfg.displayName,
+          showNameTag: cfg.showNameTag,
+        };
+        this.syncedNames.set(cfg.username.toLowerCase(), entry);
+        await this.broadcastRpc("set_name", {
+          target: cfg.username,
+          ...entry,
+        });
+      }
+
+      return { id: cfg.id, username: cfg.username, op: cfg.op };
+    } catch (err) {
+      await extraClient.stop();
+      this.extraPlayers.delete(key);
+      throw err;
+    }
+  }
+
+  private async replayVisualStateToClient(client: ManagedMinecraftClient): Promise<void> {
+    for (const [target, skin] of this.syncedSkins.entries()) {
+      await client.rpc.call("set_skin", { target, ...skin });
+    }
+    for (const [target, name] of this.syncedNames.entries()) {
+      await client.rpc.call("set_name", { target, ...name });
+    }
+    for (const npcPayload of this.syncedNpcs.values()) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await (client.rpc.call as any)("spawn_npc", npcPayload);
+    }
+    for (const [target, rigPayload] of this.syncedRigs.entries()) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await (client.rpc.call as any)("set_rig", { target, ...rigPayload });
+    }
   }
 
   async runActions(
@@ -1032,6 +1429,19 @@ export class SpyglassSessionManager {
           }
           break;
         }
+        case "parallel": {
+          await Promise.all(
+            action.tracks.map(async (track) => {
+              if (track.delayMs > 0) {
+                await new Promise((r) => setTimeout(r, track.delayMs));
+              }
+              for (const step of track.steps) {
+                await this.executeInteractiveStep(step, track.actor);
+              }
+            }),
+          );
+          break;
+        }
         default:
           await this.executeInteractiveStep(action);
           break;
@@ -1047,11 +1457,12 @@ export class SpyglassSessionManager {
     return { captures, clips, state, serverErrors, lintFindings, stepsExecuted };
   }
 
-  private async executeInteractiveStep(action: ClipStep): Promise<void> {
-    const client = this.client!;
+  private async executeInteractiveStep(action: ClipStep, defaultActor?: string): Promise<void> {
+    const stepActor = "actor" in action ? (action.actor ?? defaultActor) : defaultActor;
+    const getClient = () => this.resolveActorClient(stepActor).client;
     switch (action.type) {
       case "command":
-        await client.rpc.call("send_command", { command: action.command });
+        await getClient().rpc.call("send_command", { command: action.command });
         break;
       case "console":
         await this.sendServerCommand(action.command);
@@ -1060,7 +1471,7 @@ export class SpyglassSessionManager {
         await new Promise((r) => setTimeout(r, action.ms));
         break;
       case "wait_ready":
-        await client.rpc.call(
+        await getClient().rpc.call(
           "wait_ready",
           {
             settleFrames: action.settleFrames ?? 3,
@@ -1070,16 +1481,16 @@ export class SpyglassSessionManager {
         );
         break;
       case "wait_for":
-        await client.rpc.waitForEvent(action.event, action.timeoutMs, (ev) => {
+        await getClient().rpc.waitForEvent(action.event, action.timeoutMs, (ev) => {
           if (!action.contains) return true;
           return JSON.stringify(ev.payload).toLowerCase().includes(action.contains.toLowerCase());
         });
         break;
       case "click_slot":
-        await client.rpc.call("click_slot", { slot: action.slot, button: action.button });
+        await getClient().rpc.call("click_slot", { slot: action.slot, button: action.button });
         break;
       case "hover_slot":
-        await client.rpc.call("hover_slot", {
+        await getClient().rpc.call("hover_slot", {
           slot: action.slot,
           shift: action.shift,
           ctrl: action.ctrl,
@@ -1087,16 +1498,16 @@ export class SpyglassSessionManager {
         });
         break;
       case "clear_hover":
-        await client.rpc.call("clear_hover", {});
+        await getClient().rpc.call("clear_hover", {});
         break;
       case "close_screen":
-        await client.rpc.call("close_screen", {});
+        await getClient().rpc.call("close_screen", {});
         break;
       case "use_item":
-        await client.rpc.call("use_item", { hand: action.hand, slot: action.slot });
+        await getClient().rpc.call("use_item", { hand: action.hand, slot: action.slot });
         break;
       case "interact_block":
-        await client.rpc.call("interact_block", {
+        await getClient().rpc.call("interact_block", {
           x: action.x,
           y: action.y,
           z: action.z,
@@ -1106,7 +1517,7 @@ export class SpyglassSessionManager {
         });
         break;
       case "click_widget":
-        await client.rpc.call("click_widget", {
+        await getClient().rpc.call("click_widget", {
           index: action.index,
           label: action.label,
           x: action.x,
@@ -1115,7 +1526,7 @@ export class SpyglassSessionManager {
         });
         break;
       case "type_text":
-        await client.rpc.call("type_text", {
+        await getClient().rpc.call("type_text", {
           text: action.text,
           widgetIndex: action.widgetIndex,
           widgetLabel: action.widgetLabel,
@@ -1124,7 +1535,7 @@ export class SpyglassSessionManager {
         });
         break;
       case "press_key":
-        await client.rpc.call("press_key", {
+        await getClient().rpc.call("press_key", {
           key: action.key,
           shift: action.shift,
           ctrl: action.ctrl,
@@ -1132,10 +1543,10 @@ export class SpyglassSessionManager {
         });
         break;
       case "clear_chat":
-        await client.rpc.call("clear_chat", {});
+        await getClient().rpc.call("clear_chat", {});
         break;
       case "camera":
-        await client.rpc.call("set_camera", {
+        await getClient().rpc.call("set_camera", {
           x: action.x,
           y: action.y,
           z: action.z,
@@ -1154,10 +1565,11 @@ export class SpyglassSessionManager {
           fov: action.fov,
           padding: action.padding,
         });
-        await client.rpc.call("set_camera", { ...pose, hideHand: true });
+        await getClient().rpc.call("set_camera", { ...pose, hideHand: true });
         break;
       }
       case "frame_display": {
+        const client = getClient();
         const st = await client.rpc.call("get_state", {});
         const target = st.nearbyDisplays.find((d) =>
           action.contains
@@ -1181,7 +1593,7 @@ export class SpyglassSessionManager {
         break;
       }
       case "reset_camera":
-        await client.rpc.call("reset_camera", {});
+        await getClient().rpc.call("reset_camera", {});
         break;
       case "build_studio": {
         for (const cmd of buildStudioCommands(action.preset, action.center)) {
@@ -1191,31 +1603,47 @@ export class SpyglassSessionManager {
         break;
       }
       case "set_skin": {
+        const canonicalTarget = this.resolveCanonicalTarget(action.target, stepActor);
         const resolved = await resolveSkinSpec(action.skin, {
           model: action.model,
           cape: action.cape,
           paths: this.env?.paths ?? getSpyglassPaths(),
         });
-        await client.rpc.call("set_skin", {
-          target: action.target,
+        const entry: SyncedSkinEntry = {
           pngBase64: resolved.pngBase64,
           model: resolved.model,
           capeBase64: resolved.capeBase64,
           displayName: action.displayName,
           showNameTag: action.showNameTag,
-        });
+        };
+        this.syncedSkins.set(canonicalTarget.toLowerCase(), entry);
+        await this.broadcastRpc("set_skin", { target: canonicalTarget, ...entry });
         break;
       }
-      case "clear_skin":
-        await client.rpc.call("clear_skin", { target: action.target });
+      case "clear_skin": {
+        const canonicalTarget = action.target
+          ? this.resolveCanonicalTarget(action.target, stepActor)
+          : undefined;
+        if (canonicalTarget) {
+          this.syncedSkins.delete(canonicalTarget.toLowerCase());
+          this.syncedNames.delete(canonicalTarget.toLowerCase());
+        } else {
+          this.syncedSkins.clear();
+          this.syncedNames.clear();
+        }
+        await this.broadcastRpc("clear_skin", { target: canonicalTarget });
         break;
-      case "set_name":
-        await client.rpc.call("set_name", {
-          target: action.target,
+      }
+      case "set_name": {
+        const canonicalTarget = this.resolveCanonicalTarget(action.target, stepActor);
+        const entry: SyncedNameEntry = {
           displayName: action.displayName,
           showNameTag: action.showNameTag,
-        });
+        };
+        this.syncedNames.set(canonicalTarget.toLowerCase(), entry);
+        await this.broadcastRpc("set_name", { target: canonicalTarget, ...entry });
         break;
+      }
       case "spawn_npc": {
         const resolved = action.skin
           ? await resolveSkinSpec(action.skin, {
@@ -1224,7 +1652,7 @@ export class SpyglassSessionManager {
               paths: this.env?.paths ?? getSpyglassPaths(),
             })
           : undefined;
-        await client.rpc.call("spawn_npc", {
+        const payload: Record<string, unknown> = {
           id: action.id,
           name: action.name,
           showNameTag: action.showNameTag,
@@ -1240,11 +1668,26 @@ export class SpyglassSessionManager {
           capeBase64: resolved?.capeBase64,
           equipment: action.equipment,
           rig: action.rig,
-        });
+        };
+        this.syncedNpcs.set(action.id.trim().toLowerCase(), payload);
+        await this.broadcastRpc("spawn_npc", payload);
         break;
       }
       case "update_npc": {
-        await client.rpc.call("update_npc", {
+        const key = action.id.trim().toLowerCase();
+        const existing = this.syncedNpcs.get(key);
+        if (existing) {
+          if (action.x !== undefined) existing.x = action.x;
+          if (action.y !== undefined) existing.y = action.y;
+          if (action.z !== undefined) existing.z = action.z;
+          if (action.yaw !== undefined) existing.yaw = action.yaw;
+          if (action.pitch !== undefined) existing.pitch = action.pitch;
+          if (action.pose !== undefined) existing.pose = action.pose;
+          if (action.name !== undefined) existing.name = action.name;
+          if (action.showNameTag !== undefined) existing.showNameTag = action.showNameTag;
+          if (action.equipment !== undefined) existing.equipment = action.equipment;
+        }
+        await this.broadcastRpc("update_npc", {
           id: action.id,
           x: action.x,
           y: action.y,
@@ -1267,22 +1710,113 @@ export class SpyglassSessionManager {
         }
         break;
       }
-      case "remove_npc":
-        await client.rpc.call("remove_npc", { id: action.id });
+      case "remove_npc": {
+        if (action.id) {
+          this.syncedNpcs.delete(action.id.trim().toLowerCase());
+        } else {
+          this.syncedNpcs.clear();
+        }
+        await this.broadcastRpc("remove_npc", { id: action.id });
         break;
-      case "rig":
-        await client.rpc.call("set_rig", {
-          target: action.target,
+      }
+      case "rig": {
+        const canonicalTarget = this.resolveCanonicalTarget(action.target, stepActor);
+        const rigBody = {
           preset: action.preset,
           mode: action.mode,
           durationMs: action.durationMs,
           easing: action.easing,
           loop: action.loop,
           bones: action.bones,
-        });
+        };
+        this.syncedRigs.set(canonicalTarget.toLowerCase(), rigBody);
+        await this.broadcastRpc("set_rig", { target: canonicalTarget, ...rigBody });
         break;
-      case "clear_rig":
-        await client.rpc.call("clear_rig", { target: action.target });
+      }
+      case "clear_rig": {
+        const canonicalTarget = action.target
+          ? this.resolveCanonicalTarget(action.target, stepActor)
+          : undefined;
+        if (canonicalTarget) {
+          this.syncedRigs.delete(canonicalTarget.toLowerCase());
+        } else {
+          this.syncedRigs.clear();
+        }
+        await this.broadcastRpc("clear_rig", { target: canonicalTarget });
+        break;
+      }
+      case "move_to": {
+        const client = getClient();
+        const lookAtEntity = action.lookAtEntity
+          ? this.resolveCanonicalTarget(action.lookAtEntity, stepActor)
+          : undefined;
+        await client.rpc.call(
+          "player_control",
+          {
+            moveTo: { x: action.x, y: action.y, z: action.z },
+            sprint: action.sprint,
+            sneak: action.sneak,
+            autoJump: action.autoJump,
+            lookAt: action.lookAt,
+            lookAtEntity,
+            stopDistance: action.stopDistance,
+            timeoutMs: action.timeoutMs,
+            wait: action.wait,
+          },
+          action.wait ? action.timeoutMs + 5_000 : 15_000,
+        );
+        break;
+      }
+      case "player_input": {
+        const client = getClient();
+        const lookAtEntity = action.lookAtEntity
+          ? this.resolveCanonicalTarget(action.lookAtEntity, stepActor)
+          : undefined;
+        await client.rpc.call(
+          "player_control",
+          {
+            forward: action.forward,
+            strafe: action.strafe,
+            sprint: action.sprint,
+            sneak: action.sneak,
+            jump: action.jump,
+            yaw: action.yaw,
+            pitch: action.pitch,
+            lookAt: action.lookAt,
+            lookAtEntity,
+            durationMs: action.durationMs,
+            stop: action.stop,
+            wait: action.wait,
+          },
+          action.wait && action.durationMs ? action.durationMs + 5_000 : 15_000,
+        );
+        break;
+      }
+      case "look_at": {
+        const client = getClient();
+        const lookAt =
+          action.x !== undefined && action.y !== undefined && action.z !== undefined
+            ? { x: action.x, y: action.y, z: action.z }
+            : undefined;
+        const lookAtEntity = action.target
+          ? this.resolveCanonicalTarget(action.target, stepActor)
+          : undefined;
+        await client.rpc.call("player_control", { lookAt, lookAtEntity });
+        break;
+      }
+      case "swing_hand":
+        await getClient().rpc.call("player_control", { swingHand: action.hand });
+        break;
+      case "chat":
+        await getClient().rpc.call("player_control", { chat: action.message });
+        break;
+      case "add_player": {
+        const { type: _t, ...cfg } = action;
+        await this.addPlayerInternal(cfg);
+        break;
+      }
+      case "remove_player":
+        await this.removePlayer(action.id);
         break;
     }
   }
@@ -1295,19 +1829,27 @@ export class SpyglassSessionManager {
         cape: opts.cape,
         paths: this.env?.paths ?? getSpyglassPaths(),
       });
-      await this.client.rpc.call("set_skin", {
-        target: "self",
+      const entry: SyncedSkinEntry = {
         pngBase64: resolved.pngBase64,
         model: resolved.model,
         capeBase64: resolved.capeBase64,
         displayName: opts.displayName,
         showNameTag: opts.showNameTag,
+      };
+      this.syncedSkins.set(this.username.toLowerCase(), entry);
+      await this.broadcastRpc("set_skin", {
+        target: this.username,
+        ...entry,
       });
     } else if (opts.displayName !== undefined || opts.showNameTag !== undefined) {
-      await this.client.rpc.call("set_name", {
-        target: "self",
+      const entry: SyncedNameEntry = {
         displayName: opts.displayName,
         showNameTag: opts.showNameTag,
+      };
+      this.syncedNames.set(this.username.toLowerCase(), entry);
+      await this.broadcastRpc("set_name", {
+        target: this.username,
+        ...entry,
       });
     }
   }
@@ -1316,7 +1858,7 @@ export class SpyglassSessionManager {
     action: Extract<RunAction, { type: "record_path" }>,
     outDir: string,
   ): Promise<RecordedClip> {
-    const client = this.client!;
+    const client = this.resolveActorClient(action.actor).client;
     let lookAt = action.lookAt;
     if (!lookAt && action.targetDisplay) {
       const st = await client.rpc.call("get_state", {});
@@ -1410,7 +1952,7 @@ export class SpyglassSessionManager {
     action: Extract<RunAction, { type: "record_clip" }>,
     outDir: string,
   ): Promise<RecordedClip> {
-    const client = this.client!;
+    const client = this.resolveActorClient(action.actor).client;
     const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
     const ext = `.${action.format}`;
     const outPath = path.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
@@ -1639,7 +2181,7 @@ export class SpyglassSessionManager {
     action: Extract<RunAction, { type: "record_orbit" }>,
     outDir: string,
   ): Promise<RecordedClip> {
-    const client = this.client!;
+    const client = this.resolveActorClient(action.actor).client;
     let center = action.center;
     if (!center) {
       const st = await client.rpc.call("get_state", {});
@@ -1716,7 +2258,7 @@ export class SpyglassSessionManager {
     action: Extract<RunAction, { type: "capture" }>,
     outDir: string,
   ): Promise<CapturedArtifact> {
-    const client = this.client!;
+    const client = this.resolveActorClient(action.actor).client;
     const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
     const baseName = safeName.endsWith(".png") ? safeName.slice(0, -4) : safeName;
     const outPath = path.join(outDir, `${baseName}.png`);
@@ -1843,16 +2385,30 @@ export class SpyglassSessionManager {
   forceKillSync(): void {
     this.clearIdleTimer();
     this.client?.forceKillSync();
+    for (const ep of this.extraPlayers.values()) {
+      ep.client.forceKillSync();
+    }
+    this.extraPlayers.clear();
     this.server?.forceKillSync();
     this.client = null;
     this.server = null;
+    this.syncedSkins.clear();
+    this.syncedNames.clear();
+    this.syncedNpcs.clear();
+    this.syncedRigs.clear();
   }
 
   async stop(): Promise<void> {
     this.clearIdleTimer();
-    await Promise.allSettled([this.client?.stop(), this.server?.stop()]);
+    const extraStops = Array.from(this.extraPlayers.values()).map((ep) => ep.client.stop());
+    this.extraPlayers.clear();
+    await Promise.allSettled([this.client?.stop(), ...extraStops, this.server?.stop()]);
     this.client = null;
     this.server = null;
+    this.syncedSkins.clear();
+    this.syncedNames.clear();
+    this.syncedNpcs.clear();
+    this.syncedRigs.clear();
   }
 
   private assertReady(): void {

@@ -105,6 +105,35 @@ describe("@spyglass/mcp", () => {
       },
       { type: "clear_rig", target: "self" },
       { type: "remove_npc", id: "guard_1" },
+      {
+        type: "add_player",
+        id: "bob",
+        username: "KnightBob",
+        skin: "preset:knight",
+        op: false,
+      },
+      {
+        type: "parallel",
+        tracks: [
+          {
+            actor: "main",
+            steps: [
+              { type: "move_to", x: 0, z: 5, sprint: true },
+              { type: "swing_hand", hand: "main" },
+            ],
+          },
+          {
+            actor: "bob",
+            delayMs: 100,
+            steps: [
+              { type: "look_at", target: "main" },
+              { type: "chat", message: "Ready!" },
+            ],
+          },
+        ],
+      },
+      { type: "capture", actor: "bob", name: "bob_pov", region: "full" },
+      { type: "remove_player", id: "bob" },
     ];
     for (const a of actions) {
       expect(() => RunActionSchema.parse(a)).not.toThrow();

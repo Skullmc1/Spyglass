@@ -5,7 +5,13 @@ import YAML from "yaml";
 import { z } from "zod";
 import { diffImages, LintCode, LintFinding } from "@spyglass/imaging";
 import { DEFAULT_MC_VERSION } from "@spyglass/runtime";
-import { CapturedArtifact, RecordedClip, RunActionSchema, SpyglassSessionManager } from "./session.js";
+import {
+  CapturedArtifact,
+  ExtraPlayerConfigSchema,
+  RecordedClip,
+  RunActionSchema,
+  SpyglassSessionManager,
+} from "./session.js";
 
 export const SceneAssertSchema = z.object({
   noServerErrors: z.boolean().default(true),
@@ -32,6 +38,8 @@ export const ShotfileSchema = z
   .object({
     mcVersion: z.string().default(DEFAULT_MC_VERSION),
     loader: z.enum(["paper", "fabric", "neoforge"]).default("paper"),
+    mode: z.enum(["auto", "singleplayer", "server"]).optional(),
+    players: z.array(ExtraPlayerConfigSchema).optional(),
     profile: z.enum(["verify", "showcase"]).default("verify"),
     shaders: z.boolean().default(false),
     shaderPack: z.string().min(1).optional(),
@@ -151,6 +159,8 @@ export async function runShotfile(
     if (!manager.isActive || manager.activeLoader !== config.loader) {
       await manager.start({
         loader: config.loader,
+        mode: config.mode,
+        players: config.players,
         pluginJars,
         modJars,
         mcVersion: config.mcVersion,

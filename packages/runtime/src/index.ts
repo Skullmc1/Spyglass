@@ -4,6 +4,7 @@ export * from "./java.js";
 export * from "./mojang.js";
 export * from "./fabric.js";
 export * from "./neoforge.js";
+export * from "./mod-server-provision.js";
 export * from "./paper.js";
 export * from "./lens-rpc.js";
 export * from "./lens-jar.js";

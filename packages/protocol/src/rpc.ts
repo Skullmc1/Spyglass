@@ -440,6 +440,37 @@ export const RemoveNpcResultSchema = z.object({
   removed: z.number().int().nonnegative(),
 });
 
+export const PlayerControlParamsSchema = z.object({
+  moveTo: z.object({ x: z.number(), y: z.number().optional(), z: z.number() }).optional(),
+  stopDistance: z.number().positive().default(0.4),
+  timeoutMs: z.number().int().min(100).max(120_000).default(15_000),
+  forward: z.number().min(-1).max(1).optional(),
+  strafe: z.number().min(-1).max(1).optional(),
+  sprint: z.boolean().optional(),
+  sneak: z.boolean().optional(),
+  jump: z.boolean().optional(),
+  autoJump: z.boolean().default(true),
+  durationMs: z.number().int().min(0).max(60_000).optional(),
+  yaw: z.number().optional(),
+  pitch: z.number().optional(),
+  lookAt: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional(),
+  lookAtEntity: z.string().optional(),
+  swingHand: z.enum(["main", "off"]).optional(),
+  selectSlot: z.number().int().min(0).max(8).optional(),
+  chat: z.string().optional(),
+  stop: z.boolean().optional(),
+  wait: z.boolean().default(false),
+});
+export const PlayerControlResultSchema = z.object({
+  ok: z.boolean(),
+  arrived: z.boolean().optional(),
+  x: z.number(),
+  y: z.number(),
+  z: z.number(),
+  yaw: z.number(),
+  pitch: z.number(),
+});
+
 export const LensMethodMap = {
   ping: { params: PingParamsSchema, result: PingResultSchema },
   connect: { params: ConnectParamsSchema, result: ConnectResultSchema },
@@ -473,6 +504,7 @@ export const LensMethodMap = {
   remove_npc: { params: RemoveNpcParamsSchema, result: RemoveNpcResultSchema },
   set_rig: { params: SetRigParamsSchema, result: SetRigResultSchema },
   clear_rig: { params: ClearRigParamsSchema, result: ClearRigResultSchema },
+  player_control: { params: PlayerControlParamsSchema, result: PlayerControlResultSchema },
 } as const;
 
 export type LensMethod = keyof typeof LensMethodMap;

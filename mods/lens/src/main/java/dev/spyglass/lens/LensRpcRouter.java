@@ -131,6 +131,7 @@ public final class LensRpcRouter {
             case "remove_npc" -> runOnClient(client -> handleRemoveNpc(client, params));
             case "set_rig" -> runOnClient(client -> handleSetRig(params));
             case "clear_rig" -> runOnClient(client -> handleClearRig(params));
+            case "player_control" -> handlePlayerControl(params);
             default -> CompletableFuture.failedFuture(
                     new LensWebSocketServer.LensRpcException("METHOD_NOT_FOUND", "Unknown method: " + method)
             );
@@ -165,11 +166,13 @@ public final class LensRpcRouter {
     public void onServerDisconnected(Minecraft client) {
         LensNpcManager.clearAll(client);
         LensRigManager.clearRig(null);
+        LensPlayerController.clear();
         eventSink.accept("disconnected", new JsonObject());
     }
 
     public void onClientTick(Minecraft client) {
         LensNpcManager.tick(client);
+        LensPlayerController.tick(client);
         if (client.gui != null && client.gui.toastManager() != null) {
             client.gui.toastManager().clear();
         }
@@ -1826,6 +1829,22 @@ public final class LensRpcRouter {
         JsonObject res = new JsonObject();
         res.addProperty("cleared", cleared);
         return res;
+    }
+
+    private CompletableFuture<JsonElement> handlePlayerControl(JsonObject params) {
+        CompletableFuture<JsonElement> out = new CompletableFuture<>();
+        Minecraft client = Minecraft.getInstance();
+        client.execute(() -> {
+            try {
+                LensPlayerController.apply(client, params).whenComplete((res, err) -> {
+                    if (err != null) out.completeExceptionally(err);
+                    else out.complete(res);
+                });
+            } catch (Throwable t) {
+                out.completeExceptionally(t);
+            }
+        });
+        return out;
     }
 
     private static String getOptionalString(JsonObject obj, String key) {

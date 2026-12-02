@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
 // packages/cli/src/index.ts
-import fs10 from "node:fs";
-import fsp17 from "node:fs/promises";
-import path20 from "node:path";
+import fs11 from "node:fs";
+import fsp19 from "node:fs/promises";
+import path22 from "node:path";
 
 // packages/imaging/dist/crop.js
 import sharp from "sharp";
@@ -1281,9 +1281,9 @@ async function composeVideo(options) {
 }
 
 // packages/mcp/dist/session.js
-import fs8 from "node:fs";
-import fsp14 from "node:fs/promises";
-import path17 from "node:path";
+import fs9 from "node:fs";
+import fsp16 from "node:fs/promises";
+import path19 from "node:path";
 import { z as z3 } from "zod";
 
 // packages/protocol/dist/state.js
@@ -1788,6 +1788,36 @@ var RemoveNpcParamsSchema = z2.object({
 var RemoveNpcResultSchema = z2.object({
   removed: z2.number().int().nonnegative()
 });
+var PlayerControlParamsSchema = z2.object({
+  moveTo: z2.object({ x: z2.number(), y: z2.number().optional(), z: z2.number() }).optional(),
+  stopDistance: z2.number().positive().default(0.4),
+  timeoutMs: z2.number().int().min(100).max(12e4).default(15e3),
+  forward: z2.number().min(-1).max(1).optional(),
+  strafe: z2.number().min(-1).max(1).optional(),
+  sprint: z2.boolean().optional(),
+  sneak: z2.boolean().optional(),
+  jump: z2.boolean().optional(),
+  autoJump: z2.boolean().default(true),
+  durationMs: z2.number().int().min(0).max(6e4).optional(),
+  yaw: z2.number().optional(),
+  pitch: z2.number().optional(),
+  lookAt: z2.object({ x: z2.number(), y: z2.number(), z: z2.number() }).optional(),
+  lookAtEntity: z2.string().optional(),
+  swingHand: z2.enum(["main", "off"]).optional(),
+  selectSlot: z2.number().int().min(0).max(8).optional(),
+  chat: z2.string().optional(),
+  stop: z2.boolean().optional(),
+  wait: z2.boolean().default(false)
+});
+var PlayerControlResultSchema = z2.object({
+  ok: z2.boolean(),
+  arrived: z2.boolean().optional(),
+  x: z2.number(),
+  y: z2.number(),
+  z: z2.number(),
+  yaw: z2.number(),
+  pitch: z2.number()
+});
 var LensMethodMap = {
   ping: { params: PingParamsSchema, result: PingResultSchema },
   connect: { params: ConnectParamsSchema, result: ConnectResultSchema },
@@ -1820,7 +1850,8 @@ var LensMethodMap = {
   update_npc: { params: UpdateNpcParamsSchema, result: UpdateNpcResultSchema },
   remove_npc: { params: RemoveNpcParamsSchema, result: RemoveNpcResultSchema },
   set_rig: { params: SetRigParamsSchema, result: SetRigResultSchema },
-  clear_rig: { params: ClearRigParamsSchema, result: ClearRigResultSchema }
+  clear_rig: { params: ClearRigParamsSchema, result: ClearRigResultSchema },
+  player_control: { params: PlayerControlParamsSchema, result: PlayerControlResultSchema }
 };
 var RpcRequestSchema = z2.object({
   id: z2.string().min(1),
@@ -2543,17 +2574,94 @@ async function provisionNeoForge(paths, java, mcVersion = DEFAULT_MC_VERSION, pr
   };
 }
 
-// packages/runtime/dist/paper.js
+// packages/runtime/dist/mod-server-provision.js
+import { spawn as spawn2 } from "node:child_process";
+import fs4 from "node:fs";
 import fsp8 from "node:fs/promises";
 import path9 from "node:path";
+var FABRIC_META_BASE2 = "https://meta.fabricmc.net/v2";
+var NEOFORGE_MAVEN_BASE2 = "https://maven.neoforged.net/releases";
+async function provisionFabricServer(paths, fabric) {
+  const dir = path9.join(paths.root, "servers", `fabric-${fabric.mcVersion}-${fabric.loaderVersion}`);
+  await fsp8.mkdir(dir, { recursive: true });
+  const launcherJar = path9.join(dir, "fabric-server-launch.jar");
+  if (!fs4.existsSync(launcherJar) || fs4.statSync(launcherJar).size === 0) {
+    let installerVersion = "1.1.2";
+    try {
+      const installers = await fetchJson(`${FABRIC_META_BASE2}/versions/installer`, 15e3);
+      const chosen = installers.find((i) => i.stable) ?? installers[0];
+      if (chosen?.version) {
+        installerVersion = chosen.version;
+      }
+    } catch {
+    }
+    const url = `${FABRIC_META_BASE2}/versions/loader/${encodeURIComponent(fabric.mcVersion)}/${encodeURIComponent(fabric.loaderVersion)}/${encodeURIComponent(installerVersion)}/server/jar`;
+    await downloadFile({ url, dest: launcherJar });
+  }
+  return {
+    loader: "fabric",
+    mcVersion: fabric.mcVersion,
+    loaderVersion: fabric.loaderVersion,
+    launcherJar,
+    fabricApiJar: fabric.fabricApiJar
+  };
+}
+async function provisionNeoForgeServer(paths, java, neoforge) {
+  const serverRootDir = path9.join(paths.root, "servers", `neoforge-${neoforge.neoForgeVersion}`);
+  await fsp8.mkdir(serverRootDir, { recursive: true });
+  const argsFileName = process.platform === "win32" ? "win_args.txt" : "unix_args.txt";
+  const argsFilePath = path9.join(serverRootDir, "libraries", "net", "neoforged", "neoforge", neoforge.neoForgeVersion, argsFileName);
+  if (!fs4.existsSync(argsFilePath)) {
+    const installerDir = path9.join(paths.root, "neoforge");
+    await fsp8.mkdir(installerDir, { recursive: true });
+    const installerJar = path9.join(installerDir, `neoforge-${neoforge.neoForgeVersion}-installer.jar`);
+    if (!fs4.existsSync(installerJar)) {
+      const url = `${NEOFORGE_MAVEN_BASE2}/net/neoforged/neoforge/${neoforge.neoForgeVersion}/neoforge-${neoforge.neoForgeVersion}-installer.jar`;
+      await downloadFile({ url, dest: installerJar });
+    }
+    await new Promise((resolve, reject) => {
+      const logs = [];
+      const proc = spawn2(java.executable, ["-jar", installerJar, "--install-server", serverRootDir], {
+        cwd: serverRootDir,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true
+      });
+      proc.stdout?.on("data", (d) => logs.push(d.toString("utf8")));
+      proc.stderr?.on("data", (d) => logs.push(d.toString("utf8")));
+      proc.once("error", reject);
+      proc.once("exit", (code) => {
+        if (code === 0) {
+          resolve();
+        } else {
+          reject(new Error(`NeoForge --install-server exited with code ${code}. Output:
+${logs.join("").slice(-1500)}`));
+        }
+      });
+    });
+    if (!fs4.existsSync(argsFilePath)) {
+      throw new Error(`NeoForge server installation completed but ${argsFilePath} was not found.`);
+    }
+  }
+  return {
+    loader: "neoforge",
+    mcVersion: neoforge.mcVersion,
+    neoForgeVersion: neoforge.neoForgeVersion,
+    serverRootDir,
+    argsFilePath
+  };
+}
+
+// packages/runtime/dist/paper.js
+import fsp9 from "node:fs/promises";
+import path10 from "node:path";
 var PAPER_FILL_V3 = "https://fill.papermc.io/v3";
 async function provisionPaperServer(paths, mcVersion = DEFAULT_MC_VERSION, options) {
-  const dir = path9.join(paths.paperDir, mcVersion);
-  const metaPath = path9.join(dir, "latest.json");
+  const dir = path10.join(paths.paperDir, mcVersion);
+  const metaPath = path10.join(dir, "latest.json");
   if (!options?.forceRefresh) {
     try {
-      const cached = JSON.parse(await fsp8.readFile(metaPath, "utf8"));
-      await fsp8.access(cached.jarPath);
+      const cached = JSON.parse(await fsp9.readFile(metaPath, "utf8"));
+      await fsp9.access(cached.jarPath);
       return cached;
     } catch {
     }
@@ -2564,7 +2672,7 @@ async function provisionPaperServer(paths, mcVersion = DEFAULT_MC_VERSION, optio
     throw new Error(`No downloadable Paper build found for Minecraft ${mcVersion}`);
   }
   const dl = chosen.downloads["server:default"];
-  const jarPath = path9.join(dir, dl.name);
+  const jarPath = path10.join(dir, dl.name);
   await downloadFile({
     url: dl.url,
     dest: jarPath,
@@ -2576,8 +2684,8 @@ async function provisionPaperServer(paths, mcVersion = DEFAULT_MC_VERSION, optio
     jarPath,
     sha256: dl.checksums?.sha256
   };
-  await fsp8.mkdir(dir, { recursive: true });
-  await fsp8.writeFile(metaPath, JSON.stringify(result, null, 2), "utf8");
+  await fsp9.mkdir(dir, { recursive: true });
+  await fsp9.writeFile(metaPath, JSON.stringify(result, null, 2), "utf8");
   return result;
 }
 
@@ -2733,35 +2841,35 @@ var LensRpcClient = class extends EventEmitter {
 };
 
 // packages/runtime/dist/lens-jar.js
-import fs4 from "node:fs";
-import fsp9 from "node:fs/promises";
-import path10 from "node:path";
+import fs5 from "node:fs";
+import fsp10 from "node:fs/promises";
+import path11 from "node:path";
 import { fileURLToPath } from "node:url";
 function getCanonicalLensAssetName(loader, mcVersion = DEFAULT_MC_VERSION) {
   const target = resolveLensTargetVersion(mcVersion);
   return `spyglass-lens-${loader}-${target}.jar`;
 }
 function findNewestBuiltJar(libsDir, prefix) {
-  if (!fs4.existsSync(libsDir))
+  if (!fs5.existsSync(libsDir))
     return null;
-  const entries = fs4.readdirSync(libsDir).filter((f) => f.startsWith(prefix) && f.endsWith(".jar") && !f.endsWith("-sources.jar") && !f.endsWith("-javadoc.jar") && !f.endsWith("-dev.jar")).map((f) => {
-    const full = path10.join(libsDir, f);
-    return { full, mtimeMs: fs4.statSync(full).mtimeMs };
+  const entries = fs5.readdirSync(libsDir).filter((f) => f.startsWith(prefix) && f.endsWith(".jar") && !f.endsWith("-sources.jar") && !f.endsWith("-javadoc.jar") && !f.endsWith("-dev.jar")).map((f) => {
+    const full = path11.join(libsDir, f);
+    return { full, mtimeMs: fs5.statSync(full).mtimeMs };
   }).sort((a, b) => b.mtimeMs - a.mtimeMs);
   return entries[0]?.full ?? null;
 }
 function findLocalLensJar(loader, mcVersion = DEFAULT_MC_VERSION) {
-  const here = path10.dirname(fileURLToPath(import.meta.url));
+  const here = path11.dirname(fileURLToPath(import.meta.url));
   const target = resolveLensTargetVersion(mcVersion);
   const isDefaultLine = target === DEFAULT_MC_VERSION || target.startsWith("26.");
   const versionSuffix = isDefaultLine ? "" : `-${target}`;
   const modDir = loader === "neoforge" ? `mods/lens-neoforge${versionSuffix}/build/libs` : `mods/lens${versionSuffix}/build/libs`;
   const prefix = loader === "neoforge" ? `spyglass-lens-neoforge${versionSuffix}-` : `spyglass-lens${versionSuffix}-`;
   const candidateDirs = [
-    path10.resolve(here, `../../../${modDir}`),
-    path10.resolve(here, `../../${modDir}`),
-    path10.resolve(here, `../${modDir}`),
-    path10.resolve(process.cwd(), modDir)
+    path11.resolve(here, `../../../${modDir}`),
+    path11.resolve(here, `../../${modDir}`),
+    path11.resolve(here, `../${modDir}`),
+    path11.resolve(process.cwd(), modDir)
   ];
   const seen = /* @__PURE__ */ new Set();
   for (const dir of candidateDirs) {
@@ -2777,28 +2885,28 @@ function findLocalLensJar(loader, mcVersion = DEFAULT_MC_VERSION) {
 function findCachedLensJar(paths, loader, mcVersion = DEFAULT_MC_VERSION, releaseTag) {
   const assetName = getCanonicalLensAssetName(loader, mcVersion);
   if (releaseTag && releaseTag !== "latest") {
-    const direct = path10.join(paths.lensDir, releaseTag, assetName);
-    if (fs4.existsSync(direct) && fs4.statSync(direct).size > 0) {
+    const direct = path11.join(paths.lensDir, releaseTag, assetName);
+    if (fs5.existsSync(direct) && fs5.statSync(direct).size > 0) {
       return { jarPath: direct, releaseTag };
     }
     return null;
   }
-  const pointerPath = path10.join(paths.lensDir, "latest.json");
-  if (fs4.existsSync(pointerPath)) {
+  const pointerPath = path11.join(paths.lensDir, "latest.json");
+  if (fs5.existsSync(pointerPath)) {
     try {
-      const pointer = JSON.parse(fs4.readFileSync(pointerPath, "utf8"));
+      const pointer = JSON.parse(fs5.readFileSync(pointerPath, "utf8"));
       const rec = pointer.assets?.[assetName];
-      if (rec?.path && fs4.existsSync(rec.path) && fs4.statSync(rec.path).size > 0) {
+      if (rec?.path && fs5.existsSync(rec.path) && fs5.statSync(rec.path).size > 0) {
         return { jarPath: rec.path, releaseTag: pointer.tag, sha256: rec.sha256 };
       }
     } catch {
     }
   }
-  if (fs4.existsSync(paths.lensDir)) {
-    const subdirs = fs4.readdirSync(paths.lensDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort().reverse();
+  if (fs5.existsSync(paths.lensDir)) {
+    const subdirs = fs5.readdirSync(paths.lensDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort().reverse();
     for (const dir of subdirs) {
-      const candidate = path10.join(paths.lensDir, dir, assetName);
-      if (fs4.existsSync(candidate) && fs4.statSync(candidate).size > 0) {
+      const candidate = path11.join(paths.lensDir, dir, assetName);
+      if (fs5.existsSync(candidate) && fs5.statSync(candidate).size > 0) {
         return { jarPath: candidate, releaseTag: dir };
       }
     }
@@ -2808,14 +2916,14 @@ function findCachedLensJar(paths, loader, mcVersion = DEFAULT_MC_VERSION, releas
 async function ensureLensJar(paths, loader = "fabric", mcVersion = DEFAULT_MC_VERSION, options) {
   const assetName = getCanonicalLensAssetName(loader, mcVersion);
   if (options?.overridePath) {
-    const resolved = path10.resolve(options.overridePath);
-    await fsp9.access(resolved);
+    const resolved = path11.resolve(options.overridePath);
+    await fsp10.access(resolved);
     return { jarPath: resolved, source: "override", assetName };
   }
   const envKey = loader === "neoforge" ? "SPYGLASS_NEOFORGE_LENS_JAR" : "SPYGLASS_LENS_JAR";
   const envPath = process.env[envKey];
-  if (envPath && fs4.existsSync(envPath)) {
-    return { jarPath: path10.resolve(envPath), source: "env", assetName };
+  if (envPath && fs5.existsSync(envPath)) {
+    return { jarPath: path11.resolve(envPath), source: "env", assetName };
   }
   const preferRelease = Boolean(options?.preferRelease || process.env.SPYGLASS_PREFER_RELEASE === "1");
   if (!preferRelease) {
@@ -2873,22 +2981,22 @@ async function ensureLensJar(paths, loader = "fabric", mcVersion = DEFAULT_MC_VE
     } catch {
     }
   }
-  const dest = path10.join(paths.lensDir, release.tag_name, assetName);
+  const dest = path11.join(paths.lensDir, release.tag_name, assetName);
   const dl = await downloadFile({
     url: jarAsset.browser_download_url,
     dest,
     sha256: expectedSha256
   });
-  const pointerPath = path10.join(paths.lensDir, "latest.json");
+  const pointerPath = path11.join(paths.lensDir, "latest.json");
   let pointer = {
     tag: release.tag_name,
     repo,
     updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
     assets: {}
   };
-  if (fs4.existsSync(pointerPath)) {
+  if (fs5.existsSync(pointerPath)) {
     try {
-      const existing = JSON.parse(fs4.readFileSync(pointerPath, "utf8"));
+      const existing = JSON.parse(fs5.readFileSync(pointerPath, "utf8"));
       if (existing.tag === release.tag_name) {
         pointer = existing;
       }
@@ -2897,8 +3005,8 @@ async function ensureLensJar(paths, loader = "fabric", mcVersion = DEFAULT_MC_VE
   }
   pointer.assets[assetName] = { path: dest, sha256: expectedSha256 };
   pointer.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-  await fsp9.mkdir(path10.dirname(pointerPath), { recursive: true });
-  await fsp9.writeFile(pointerPath, JSON.stringify(pointer, null, 2), "utf8");
+  await fsp10.mkdir(path11.dirname(pointerPath), { recursive: true });
+  await fsp10.writeFile(pointerPath, JSON.stringify(pointer, null, 2), "utf8");
   return {
     jarPath: dest,
     source: dl.cached ? "release_cache" : "release_download",
@@ -2908,18 +3016,18 @@ async function ensureLensJar(paths, loader = "fabric", mcVersion = DEFAULT_MC_VE
 }
 
 // packages/runtime/dist/client-launcher.js
-import { spawn as spawn2 } from "node:child_process";
+import { spawn as spawn3 } from "node:child_process";
 import crypto3 from "node:crypto";
-import fsp10 from "node:fs/promises";
+import fsp11 from "node:fs/promises";
 import net from "node:net";
-import path12 from "node:path";
+import path13 from "node:path";
 
 // packages/runtime/dist/process-registry.js
 import { spawnSync } from "node:child_process";
-import fs5 from "node:fs";
-import path11 from "node:path";
+import fs6 from "node:fs";
+import path12 from "node:path";
 function getRegistryPath(paths = getSpyglassPaths()) {
-  return path11.join(paths.root, "active-pids.json");
+  return path12.join(paths.root, "active-pids.json");
 }
 function isPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0)
@@ -2962,7 +3070,7 @@ function killProcessTreeSync(pid) {
 function readRegistry(paths) {
   const regPath = getRegistryPath(paths);
   try {
-    const raw = fs5.readFileSync(regPath, "utf8");
+    const raw = fs6.readFileSync(regPath, "utf8");
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed))
       return [];
@@ -2974,8 +3082,8 @@ function readRegistry(paths) {
 function writeRegistry(paths, records) {
   const regPath = getRegistryPath(paths);
   try {
-    fs5.mkdirSync(path11.dirname(regPath), { recursive: true });
-    fs5.writeFileSync(regPath, JSON.stringify(records, null, 2) + "\n", "utf8");
+    fs6.mkdirSync(path12.dirname(regPath), { recursive: true });
+    fs6.writeFileSync(regPath, JSON.stringify(records, null, 2) + "\n", "utf8");
   } catch {
   }
 }
@@ -3053,7 +3161,7 @@ async function findFreePort() {
   });
 }
 function libraryArtifactKey(jarPath, librariesDir) {
-  const rel = path12.relative(librariesDir, jarPath).replaceAll("\\", "/");
+  const rel = path13.relative(librariesDir, jarPath).replaceAll("\\", "/");
   if (rel.startsWith(".."))
     return null;
   const parts = rel.split("/");
@@ -3117,15 +3225,15 @@ function buildIrisProperties(shaderPackName) {
   ].join("\n") + "\n";
 }
 async function syncFileOrDir(src, dest) {
-  const srcStat = await fsp10.stat(src);
+  const srcStat = await fsp11.stat(src);
   if (srcStat.isDirectory()) {
-    await fsp10.rm(dest, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
-    await fsp10.cp(src, dest, { recursive: true, force: true });
+    await fsp11.rm(dest, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    await fsp11.cp(src, dest, { recursive: true, force: true });
     return;
   }
   let needsCopy = true;
   try {
-    const destStat = await fsp10.stat(dest);
+    const destStat = await fsp11.stat(dest);
     if (!destStat.isDirectory() && srcStat.size === destStat.size && destStat.mtimeMs >= srcStat.mtimeMs) {
       needsCopy = false;
     }
@@ -3133,7 +3241,7 @@ async function syncFileOrDir(src, dest) {
     needsCopy = true;
   }
   if (needsCopy) {
-    await fsp10.copyFile(src, dest);
+    await fsp11.copyFile(src, dest);
   }
 }
 var DEFAULT_OPTIONS_TXT = [
@@ -3177,7 +3285,7 @@ var ManagedMinecraftClient = class _ManagedMinecraftClient {
     }
     const rpcPort = opts.rpcPort ?? await findFreePort();
     const instanceName = opts.instanceName ?? `verify-${loader}-${opts.minecraft.version}`;
-    const gameDir = path12.join(opts.paths.instancesDir, instanceName);
+    const gameDir = path13.join(opts.paths.instancesDir, instanceName);
     return new _ManagedMinecraftClient(opts, loader, rpcPort, gameDir);
   }
   get recentLogs() {
@@ -3190,24 +3298,24 @@ var ManagedMinecraftClient = class _ManagedMinecraftClient {
     return this.proc !== null && this.proc.exitCode === null;
   }
   async prepareInstance() {
-    const modsDir = path12.join(this.gameDir, "mods");
-    await fsp10.mkdir(modsDir, { recursive: true });
+    const modsDir = path13.join(this.gameDir, "mods");
+    await fsp11.mkdir(modsDir, { recursive: true });
     const modSources = [];
     if (this.loader === "fabric" && this.opts.fabric) {
       modSources.push(this.opts.fabric.fabricApiJar);
     }
     modSources.push(this.opts.lensModJar, ...this.opts.extraModJars ?? []);
-    const desiredNames = new Set(modSources.map((s) => path12.basename(s)));
-    for (const entry of await fsp10.readdir(modsDir)) {
+    const desiredNames = new Set(modSources.map((s) => path13.basename(s)));
+    for (const entry of await fsp11.readdir(modsDir)) {
       if (entry.endsWith(".jar") && !desiredNames.has(entry)) {
-        await fsp10.rm(path12.join(modsDir, entry), { force: true, maxRetries: 20, retryDelay: 250 });
+        await fsp11.rm(path13.join(modsDir, entry), { force: true, maxRetries: 20, retryDelay: 250 });
       }
     }
     for (const src of modSources) {
-      const dest = path12.join(modsDir, path12.basename(src));
+      const dest = path13.join(modsDir, path13.basename(src));
       let needsCopy = true;
       try {
-        const [srcStat, destStat] = await Promise.all([fsp10.stat(src), fsp10.stat(dest)]);
+        const [srcStat, destStat] = await Promise.all([fsp11.stat(src), fsp11.stat(dest)]);
         if (srcStat.size === destStat.size && destStat.mtimeMs >= srcStat.mtimeMs) {
           needsCopy = false;
         }
@@ -3215,40 +3323,40 @@ var ManagedMinecraftClient = class _ManagedMinecraftClient {
         needsCopy = true;
       }
       if (needsCopy) {
-        await fsp10.copyFile(src, dest);
+        await fsp11.copyFile(src, dest);
       }
     }
-    const optionsPath = path12.join(this.gameDir, "options.txt");
+    const optionsPath = path13.join(this.gameDir, "options.txt");
     let optionsContent;
     try {
-      optionsContent = await fsp10.readFile(optionsPath, "utf8");
+      optionsContent = await fsp11.readFile(optionsPath, "utf8");
     } catch {
       optionsContent = DEFAULT_OPTIONS_TXT;
     }
     const mountedPackNames = [];
     if (this.opts.resourcePacks && this.opts.resourcePacks.length > 0) {
-      const rpDir = path12.join(this.gameDir, "resourcepacks");
-      await fsp10.mkdir(rpDir, { recursive: true });
+      const rpDir = path13.join(this.gameDir, "resourcepacks");
+      await fsp11.mkdir(rpDir, { recursive: true });
       for (const rp of this.opts.resourcePacks) {
-        const name = path12.basename(rp);
-        await syncFileOrDir(rp, path12.join(rpDir, name));
+        const name = path13.basename(rp);
+        await syncFileOrDir(rp, path13.join(rpDir, name));
         mountedPackNames.push(name);
       }
     }
     const updatedOptions = patchOptionsTxtResourcePacks(optionsContent, mountedPackNames);
-    await fsp10.writeFile(optionsPath, updatedOptions, "utf8");
-    const irisConfigPath = path12.join(this.gameDir, "config", "iris.properties");
+    await fsp11.writeFile(optionsPath, updatedOptions, "utf8");
+    const irisConfigPath = path13.join(this.gameDir, "config", "iris.properties");
     if (this.opts.shaderPack) {
-      const spDir = path12.join(this.gameDir, "shaderpacks");
-      await fsp10.mkdir(spDir, { recursive: true });
-      const spName = path12.basename(this.opts.shaderPack);
-      await syncFileOrDir(this.opts.shaderPack, path12.join(spDir, spName));
-      await fsp10.mkdir(path12.dirname(irisConfigPath), { recursive: true });
-      await fsp10.writeFile(irisConfigPath, buildIrisProperties(spName), "utf8");
+      const spDir = path13.join(this.gameDir, "shaderpacks");
+      await fsp11.mkdir(spDir, { recursive: true });
+      const spName = path13.basename(this.opts.shaderPack);
+      await syncFileOrDir(this.opts.shaderPack, path13.join(spDir, spName));
+      await fsp11.mkdir(path13.dirname(irisConfigPath), { recursive: true });
+      await fsp11.writeFile(irisConfigPath, buildIrisProperties(spName), "utf8");
     } else {
       try {
-        await fsp10.access(irisConfigPath);
-        await fsp10.writeFile(irisConfigPath, buildIrisProperties(null), "utf8");
+        await fsp11.access(irisConfigPath);
+        await fsp11.writeFile(irisConfigPath, buildIrisProperties(null), "utf8");
       } catch {
       }
     }
@@ -3277,10 +3385,10 @@ var ManagedMinecraftClient = class _ManagedMinecraftClient {
       `--enable-native-access=ALL-UNNAMED`,
       `--add-exports`,
       `java.base/jdk.internal.misc=ALL-UNNAMED`,
-      `-Djava.library.path=${path12.join(nativesDir, "java")}`,
-      `-Djna.tmpdir=${path12.join(nativesDir, "jna")}`,
-      `-Dorg.lwjgl.system.SharedLibraryExtractPath=${path12.join(nativesDir, "lwjgl")}`,
-      `-Dio.netty.native.workdir=${path12.join(nativesDir, "netty")}`,
+      `-Djava.library.path=${path13.join(nativesDir, "java")}`,
+      `-Djna.tmpdir=${path13.join(nativesDir, "jna")}`,
+      `-Dorg.lwjgl.system.SharedLibraryExtractPath=${path13.join(nativesDir, "lwjgl")}`,
+      `-Dio.netty.native.workdir=${path13.join(nativesDir, "netty")}`,
       `-Dminecraft.launcher.brand=Spyglass`,
       `-Dminecraft.launcher.version=0.4.1`,
       `-Dspyglass.rpc.port=${this.rpcPort}`,
@@ -3339,11 +3447,11 @@ var ManagedMinecraftClient = class _ManagedMinecraftClient {
     const fullArgs = [
       ...jvmArgs,
       "-cp",
-      classpath.join(path12.delimiter),
+      classpath.join(path13.delimiter),
       mainClass,
       ...gameArgs
     ];
-    const proc = spawn2(java.executable, fullArgs, {
+    const proc = spawn3(java.executable, fullArgs, {
       cwd: this.gameDir,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true
@@ -3444,9 +3552,9 @@ ${this.logs.slice(-20).join("\n")}`));
 
 // packages/runtime/dist/skins.js
 import crypto4 from "node:crypto";
-import fs6 from "node:fs";
-import fsp11 from "node:fs/promises";
-import path13 from "node:path";
+import fs7 from "node:fs";
+import fsp12 from "node:fs/promises";
+import path14 from "node:path";
 import zlib from "node:zlib";
 var SKIN_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1e3;
 function crc32(buf) {
@@ -3713,20 +3821,20 @@ function assertPng(buf, label) {
   }
 }
 async function fetchMojangPlayerSkin(username, paths) {
-  const skinsDir = path13.join(paths.root, "skins");
-  await fsp11.mkdir(skinsDir, { recursive: true });
+  const skinsDir = path14.join(paths.root, "skins");
+  await fsp12.mkdir(skinsDir, { recursive: true });
   const safeName = username.trim().toLowerCase().replace(/[^a-z0-9_]/g, "");
   if (!safeName) {
     throw new Error(`Invalid Minecraft username for skin lookup: "${username}"`);
   }
-  const metaPath = path13.join(skinsDir, `player-${safeName}.json`);
-  const pngPath = path13.join(skinsDir, `player-${safeName}.png`);
-  const capePath = path13.join(skinsDir, `player-${safeName}.cape.png`);
+  const metaPath = path14.join(skinsDir, `player-${safeName}.json`);
+  const pngPath = path14.join(skinsDir, `player-${safeName}.png`);
+  const capePath = path14.join(skinsDir, `player-${safeName}.cape.png`);
   try {
-    const meta2 = JSON.parse(await fsp11.readFile(metaPath, "utf8"));
-    if (Date.now() - meta2.fetchedAt < SKIN_CACHE_TTL_MS && fs6.existsSync(pngPath)) {
-      const png2 = await fsp11.readFile(pngPath);
-      const cape2 = meta2.hasCape && fs6.existsSync(capePath) ? await fsp11.readFile(capePath) : void 0;
+    const meta2 = JSON.parse(await fsp12.readFile(metaPath, "utf8"));
+    if (Date.now() - meta2.fetchedAt < SKIN_CACHE_TTL_MS && fs7.existsSync(pngPath)) {
+      const png2 = await fsp12.readFile(pngPath);
+      const cape2 = meta2.hasCape && fs7.existsSync(capePath) ? await fsp12.readFile(capePath) : void 0;
       return { png: png2, model: meta2.model, cape: cape2 };
     }
   } catch {
@@ -3783,7 +3891,7 @@ async function fetchMojangPlayerSkin(username, paths) {
   }
   const png = await downloadBuffer(skinUrl);
   assertPng(png, `player:${username}`);
-  await fsp11.writeFile(pngPath, png);
+  await fsp12.writeFile(pngPath, png);
   let cape;
   const capeCandidates = [
     ...capeUrl ? [capeUrl] : [],
@@ -3793,7 +3901,7 @@ async function fetchMojangPlayerSkin(username, paths) {
     try {
       const capeBuf = await downloadBuffer(candidateUrl, 8e3);
       assertPng(capeBuf, `player:${username} cape`);
-      await fsp11.writeFile(capePath, capeBuf);
+      await fsp12.writeFile(capePath, capeBuf);
       cape = capeBuf;
       break;
     } catch {
@@ -3805,7 +3913,7 @@ async function fetchMojangPlayerSkin(username, paths) {
     fetchedAt: Date.now(),
     hasCape: Boolean(cape)
   };
-  await fsp11.writeFile(metaPath, JSON.stringify(meta, null, 2), "utf8");
+  await fsp12.writeFile(metaPath, JSON.stringify(meta, null, 2), "utf8");
   return { png, model, cape };
 }
 async function resolveCapePngBase64(capeSpec, options) {
@@ -3824,20 +3932,20 @@ async function resolveCapePngBase64(capeSpec, options) {
   if (trimmed.startsWith("url:") || /^https?:\/\//i.test(trimmed)) {
     const url = trimmed.startsWith("url:") ? trimmed.slice(4) : trimmed;
     const paths = options?.paths ?? getSpyglassPaths();
-    const skinsDir = path13.join(paths.root, "skins");
-    await fsp11.mkdir(skinsDir, { recursive: true });
+    const skinsDir = path14.join(paths.root, "skins");
+    await fsp12.mkdir(skinsDir, { recursive: true });
     const hash = crypto4.createHash("sha256").update(url).digest("hex").slice(0, 16);
-    const cachePath = path13.join(skinsDir, `cape-${hash}.png`);
-    if (fs6.existsSync(cachePath)) {
-      return (await fsp11.readFile(cachePath)).toString("base64");
+    const cachePath = path14.join(skinsDir, `cape-${hash}.png`);
+    if (fs7.existsSync(cachePath)) {
+      return (await fsp12.readFile(cachePath)).toString("base64");
     }
     const buf2 = await downloadBuffer(url);
     assertPng(buf2, url);
-    await fsp11.writeFile(cachePath, buf2);
+    await fsp12.writeFile(cachePath, buf2);
     return buf2.toString("base64");
   }
-  const filePath = options?.baseDir ? path13.resolve(options.baseDir, trimmed) : path13.resolve(trimmed);
-  const buf = await fsp11.readFile(filePath);
+  const filePath = options?.baseDir ? path14.resolve(options.baseDir, trimmed) : path14.resolve(trimmed);
+  const buf = await fsp12.readFile(filePath);
   assertPng(buf, filePath);
   return buf.toString("base64");
 }
@@ -3866,17 +3974,17 @@ async function resolveSkinSpec(skinSpec, options) {
   }
   if (trimmed.startsWith("url:") || /^https?:\/\//i.test(trimmed)) {
     const url = trimmed.startsWith("url:") ? trimmed.slice(4) : trimmed;
-    const skinsDir = path13.join(paths.root, "skins");
-    await fsp11.mkdir(skinsDir, { recursive: true });
+    const skinsDir = path14.join(paths.root, "skins");
+    await fsp12.mkdir(skinsDir, { recursive: true });
     const hash = crypto4.createHash("sha256").update(url).digest("hex").slice(0, 16);
-    const cachePath = path13.join(skinsDir, `url-${hash}.png`);
+    const cachePath = path14.join(skinsDir, `url-${hash}.png`);
     let buf2;
-    if (fs6.existsSync(cachePath)) {
-      buf2 = await fsp11.readFile(cachePath);
+    if (fs7.existsSync(cachePath)) {
+      buf2 = await fsp12.readFile(cachePath);
     } else {
       buf2 = await downloadBuffer(url);
       assertPng(buf2, url);
-      await fsp11.writeFile(cachePath, buf2);
+      await fsp12.writeFile(cachePath, buf2);
     }
     return {
       pngBase64: buf2.toString("base64"),
@@ -3885,8 +3993,8 @@ async function resolveSkinSpec(skinSpec, options) {
       source: "url"
     };
   }
-  const filePath = options?.baseDir ? path13.resolve(options.baseDir, trimmed) : path13.resolve(trimmed);
-  const buf = await fsp11.readFile(filePath);
+  const filePath = options?.baseDir ? path14.resolve(options.baseDir, trimmed) : path14.resolve(trimmed);
+  const buf = await fsp12.readFile(filePath);
   assertPng(buf, filePath);
   return {
     pngBase64: buf.toString("base64"),
@@ -3897,27 +4005,27 @@ async function resolveSkinSpec(skinSpec, options) {
 }
 
 // packages/runtime/dist/showcase-mods.js
-import fsp12 from "node:fs/promises";
-import path14 from "node:path";
+import fsp13 from "node:fs/promises";
+import path15 from "node:path";
 var MODRINTH_API_BASE2 = "https://api.modrinth.com/v2";
 var SODIUM_PROJECT_ID = "AANobbMI";
 async function downloadModrinthVersion(slug, chosen, destDir) {
   const file = chosen.files.find((f) => f.primary) ?? chosen.files[0];
-  const jarPath = path14.join(destDir, file.filename);
+  const jarPath = path15.join(destDir, file.filename);
   await downloadFile({ url: file.url, dest: jarPath, sha1: file.hashes?.sha1 });
-  const metaPath = path14.join(destDir, `${slug}.meta.json`);
-  await fsp12.writeFile(metaPath, JSON.stringify({ id: chosen.id, version: chosen.version_number, file: file.filename }, null, 2), "utf8");
+  const metaPath = path15.join(destDir, `${slug}.meta.json`);
+  await fsp13.writeFile(metaPath, JSON.stringify({ id: chosen.id, version: chosen.version_number, file: file.filename }, null, 2), "utf8");
   return { jarPath, version: chosen.version_number, versionId: chosen.id };
 }
 async function readCachedMod(slug, destDir, expectedVersionId) {
-  const metaPath = path14.join(destDir, `${slug}.meta.json`);
+  const metaPath = path15.join(destDir, `${slug}.meta.json`);
   try {
-    const cached = JSON.parse(await fsp12.readFile(metaPath, "utf8"));
+    const cached = JSON.parse(await fsp13.readFile(metaPath, "utf8"));
     if (expectedVersionId && cached.id !== expectedVersionId) {
       return null;
     }
-    const candidate = path14.join(destDir, cached.file);
-    await fsp12.access(candidate);
+    const candidate = path15.join(destDir, cached.file);
+    await fsp13.access(candidate);
     return { jarPath: candidate, version: cached.version, versionId: cached.id };
   } catch {
     return null;
@@ -3927,8 +4035,8 @@ async function fetchModrinthVersions(slug, mcVersion, loader) {
   return fetchJson(`${MODRINTH_API_BASE2}/project/${slug}/version?game_versions=${encodeURIComponent(JSON.stringify([mcVersion]))}&loaders=${encodeURIComponent(JSON.stringify([loader]))}`);
 }
 async function provisionShowcaseMods(paths, mcVersion = DEFAULT_MC_VERSION, loader = "fabric") {
-  const destDir = path14.join(paths.modsCacheDir, `${mcVersion}-${loader}-showcase`);
-  await fsp12.mkdir(destDir, { recursive: true });
+  const destDir = path15.join(paths.modsCacheDir, `${mcVersion}-${loader}-showcase`);
+  await fsp13.mkdir(destDir, { recursive: true });
   const warnings = [];
   let irisJar = null;
   let sodiumJar = null;
@@ -3980,13 +4088,13 @@ async function resolveShaderPack(paths, spec, mcVersion = DEFAULT_MC_VERSION, ba
     if (!slug) {
       throw new Error(`Invalid shaderPack specifier: "${spec}"`);
     }
-    const cacheDir = path14.join(paths.modsCacheDir, "shaderpacks");
-    await fsp12.mkdir(cacheDir, { recursive: true });
-    const metaPath = path14.join(cacheDir, `${slug}.meta.json`);
+    const cacheDir = path15.join(paths.modsCacheDir, "shaderpacks");
+    await fsp13.mkdir(cacheDir, { recursive: true });
+    const metaPath = path15.join(cacheDir, `${slug}.meta.json`);
     try {
-      const cached = JSON.parse(await fsp12.readFile(metaPath, "utf8"));
-      const candidate = path14.join(cacheDir, cached.file);
-      await fsp12.access(candidate);
+      const cached = JSON.parse(await fsp13.readFile(metaPath, "utf8"));
+      const candidate = path15.join(cacheDir, cached.file);
+      await fsp13.access(candidate);
       return { name: cached.file, path: candidate, source: "modrinth" };
     } catch {
     }
@@ -3996,28 +4104,28 @@ async function resolveShaderPack(paths, spec, mcVersion = DEFAULT_MC_VERSION, ba
       throw new Error(`No Iris shaderpack found on Modrinth for slug "${slug}"`);
     }
     const file = chosen.files.find((f) => f.primary) ?? chosen.files[0];
-    const dest = path14.join(cacheDir, file.filename);
+    const dest = path15.join(cacheDir, file.filename);
     await downloadFile({ url: file.url, dest, sha1: file.hashes?.sha1 });
-    await fsp12.writeFile(metaPath, JSON.stringify({ id: chosen.id, version: chosen.version_number, file: file.filename }, null, 2), "utf8");
+    await fsp13.writeFile(metaPath, JSON.stringify({ id: chosen.id, version: chosen.version_number, file: file.filename }, null, 2), "utf8");
     return { name: file.filename, path: dest, source: "modrinth" };
   }
-  const resolved = path14.isAbsolute(spec) ? spec : path14.resolve(baseDir, spec);
-  await fsp12.access(resolved);
-  return { name: path14.basename(resolved), path: resolved, source: "local" };
+  const resolved = path15.isAbsolute(spec) ? spec : path15.resolve(baseDir, spec);
+  await fsp13.access(resolved);
+  return { name: path15.basename(resolved), path: resolved, source: "local" };
 }
 
 // packages/runtime/dist/doctor.js
-import fs7 from "node:fs";
-import path15 from "node:path";
+import fs8 from "node:fs";
+import path16 from "node:path";
 async function runDoctor(options) {
   const mcVersion = options?.mcVersion ?? DEFAULT_MC_VERSION;
   const javaRange = getJavaVersionRange(mcVersion);
   const paths = getSpyglassPaths(options?.cacheRoot);
   const java = await findJavaRuntime(paths, javaRange.minMajor, javaRange.maxMajor);
-  const mcJar = path15.join(paths.versionsDir, mcVersion, `${mcVersion}.jar`);
-  const fabricMeta = path15.join(paths.modsCacheDir, mcVersion, "fabric-api.meta.json");
-  const neoforgeMeta = path15.join(paths.neoforgeDir, mcVersion, "latest.json");
-  const paperMeta = path15.join(paths.paperDir, mcVersion, "latest.json");
+  const mcJar = path16.join(paths.versionsDir, mcVersion, `${mcVersion}.jar`);
+  const fabricMeta = path16.join(paths.modsCacheDir, mcVersion, "fabric-api.meta.json");
+  const neoforgeMeta = path16.join(paths.neoforgeDir, mcVersion, "latest.json");
+  const paperMeta = path16.join(paths.paperDir, mcVersion, "latest.json");
   const issues = [];
   if (!java) {
     const label = javaRange.maxMajor ? `Java ${javaRange.minMajor}\u2013${javaRange.maxMajor}` : `Java ${javaRange.minMajor}+`;
@@ -4035,10 +4143,10 @@ async function runDoctor(options) {
     mcVersion,
     java,
     cached: {
-      minecraftClientJar: fs7.existsSync(mcJar),
-      fabricApi: fs7.existsSync(fabricMeta),
-      neoforge: fs7.existsSync(neoforgeMeta),
-      paperServerJar: fs7.existsSync(paperMeta),
+      minecraftClientJar: fs8.existsSync(mcJar),
+      fabricApi: fs8.existsSync(fabricMeta),
+      neoforge: fs8.existsSync(neoforgeMeta),
+      paperServerJar: fs8.existsSync(paperMeta),
       fabricLens: fabricLensLocal ? "local" : fabricLensCached ? `release:${fabricLensCached.releaseTag ?? "cached"}` : null,
       neoforgeLens: neoforgeLensLocal ? "local" : neoforgeLensCached ? `release:${neoforgeLensCached.releaseTag ?? "cached"}` : null
     },
@@ -4110,10 +4218,10 @@ function parseServerLogLine(raw) {
 }
 
 // packages/server/dist/paper-server.js
-import { spawn as spawn3 } from "node:child_process";
+import { spawn as spawn4 } from "node:child_process";
 import { EventEmitter as EventEmitter2 } from "node:events";
-import fsp13 from "node:fs/promises";
-import path16 from "node:path";
+import fsp14 from "node:fs/promises";
+import path17 from "node:path";
 var ManagedPaperServer = class _ManagedPaperServer extends EventEmitter2 {
   opts;
   port;
@@ -4127,7 +4235,7 @@ var ManagedPaperServer = class _ManagedPaperServer extends EventEmitter2 {
     super();
     this.opts = opts;
     this.port = port;
-    this.workDir = path16.resolve(opts.workDir);
+    this.workDir = path17.resolve(opts.workDir);
     this.pluginJars = [...opts.pluginJars ?? []];
   }
   static async create(opts) {
@@ -4153,8 +4261,8 @@ var ManagedPaperServer = class _ManagedPaperServer extends EventEmitter2 {
     this.errors.length = 0;
   }
   async prepareWorkspace() {
-    await fsp13.mkdir(this.workDir, { recursive: true });
-    await fsp13.writeFile(path16.join(this.workDir, "eula.txt"), "eula=true\n", "utf8");
+    await fsp14.mkdir(this.workDir, { recursive: true });
+    await fsp14.writeFile(path17.join(this.workDir, "eula.txt"), "eula=true\n", "utf8");
     const serverProps = [
       "online-mode=false",
       "enforce-secure-profile=false",
@@ -4178,7 +4286,7 @@ var ManagedPaperServer = class _ManagedPaperServer extends EventEmitter2 {
       "max-players=10",
       "motd=Spyglass Local Paper Server"
     ].join("\n") + "\n";
-    await fsp13.writeFile(path16.join(this.workDir, "server.properties"), serverProps, "utf8");
+    await fsp14.writeFile(path17.join(this.workDir, "server.properties"), serverProps, "utf8");
     const bukkitYml = [
       "settings:",
       "  allow-end: false",
@@ -4191,19 +4299,19 @@ var ManagedPaperServer = class _ManagedPaperServer extends EventEmitter2 {
       "  axolotls: 0",
       "  ambient: 0"
     ].join("\n") + "\n";
-    await fsp13.writeFile(path16.join(this.workDir, "bukkit.yml"), bukkitYml, "utf8");
+    await fsp14.writeFile(path17.join(this.workDir, "bukkit.yml"), bukkitYml, "utf8");
     if (this.opts.resetWorld) {
-      await fsp13.rm(path16.join(this.workDir, "world"), { recursive: true, force: true });
+      await fsp14.rm(path17.join(this.workDir, "world"), { recursive: true, force: true });
     }
-    const pluginsDir = path16.join(this.workDir, "plugins");
-    await fsp13.mkdir(pluginsDir, { recursive: true });
-    for (const entry of await fsp13.readdir(pluginsDir)) {
+    const pluginsDir = path17.join(this.workDir, "plugins");
+    await fsp14.mkdir(pluginsDir, { recursive: true });
+    for (const entry of await fsp14.readdir(pluginsDir)) {
       if (entry.endsWith(".jar")) {
-        await fsp13.rm(path16.join(pluginsDir, entry), { force: true });
+        await fsp14.rm(path17.join(pluginsDir, entry), { force: true });
       }
     }
     for (const jar of this.pluginJars) {
-      await fsp13.copyFile(jar, path16.join(pluginsDir, path16.basename(jar)));
+      await fsp14.copyFile(jar, path17.join(pluginsDir, path17.basename(jar)));
     }
   }
   async start(timeoutMs = 9e4) {
@@ -4224,7 +4332,7 @@ var ManagedPaperServer = class _ManagedPaperServer extends EventEmitter2 {
       this.opts.paperJar,
       "--nogui"
     ];
-    const proc = spawn3(this.opts.java.executable, args, {
+    const proc = spawn4(this.opts.java.executable, args, {
       cwd: this.workDir,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true
@@ -4366,6 +4474,287 @@ ${this.logs.slice(-25).join("\n")}`));
   }
 };
 
+// packages/server/dist/mod-server.js
+import { spawn as spawn5 } from "node:child_process";
+import { EventEmitter as EventEmitter3 } from "node:events";
+import fsp15 from "node:fs/promises";
+import path18 from "node:path";
+var ManagedModServer = class _ManagedModServer extends EventEmitter3 {
+  opts;
+  port;
+  workDir;
+  proc = null;
+  logs = [];
+  errors = [];
+  ready = false;
+  modJars;
+  constructor(opts, port) {
+    super();
+    this.opts = opts;
+    this.port = port;
+    this.workDir = path18.resolve(opts.workDir);
+    this.modJars = [...opts.modJars ?? []];
+  }
+  static async create(opts) {
+    const port = opts.port ?? await findFreePort();
+    return new _ManagedModServer(opts, port);
+  }
+  get running() {
+    return this.proc !== null && this.proc.exitCode === null;
+  }
+  get isReady() {
+    return this.ready && this.running;
+  }
+  get address() {
+    return `127.0.0.1:${this.port}`;
+  }
+  get recentLogs() {
+    return [...this.logs];
+  }
+  get capturedErrors() {
+    return [...this.errors];
+  }
+  clearCapturedErrors() {
+    this.errors.length = 0;
+  }
+  async prepareWorkspace() {
+    await fsp15.mkdir(this.workDir, { recursive: true });
+    await fsp15.writeFile(path18.join(this.workDir, "eula.txt"), "eula=true\n", "utf8");
+    const isFlat = this.opts.worldType !== "normal";
+    const serverProps = [
+      "online-mode=false",
+      "enforce-secure-profile=false",
+      "white-list=false",
+      "enforce-whitelist=false",
+      `server-port=${this.port}`,
+      "server-ip=127.0.0.1",
+      "level-name=world",
+      `level-type=${isFlat ? "minecraft\\:flat" : "minecraft\\:normal"}`,
+      ...isFlat ? ['generator-settings={"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:dirt","height":2},{"block":"minecraft:grass_block","height":1}],"biome":"minecraft:plains"}'] : [],
+      "allow-nether=false",
+      "allow-flight=true",
+      "spawn-protection=0",
+      "spawn-monsters=false",
+      "spawn-animals=false",
+      "spawn-npcs=false",
+      "view-distance=6",
+      "simulation-distance=4",
+      "gamemode=creative",
+      "difficulty=peaceful",
+      "enable-command-block=true",
+      "max-players=10",
+      `motd=Spyglass Local ${this.opts.serverRuntime.loader === "neoforge" ? "NeoForge" : "Fabric"} Server`
+    ].join("\n") + "\n";
+    await fsp15.writeFile(path18.join(this.workDir, "server.properties"), serverProps, "utf8");
+    if (this.opts.resetWorld) {
+      await fsp15.rm(path18.join(this.workDir, "world"), { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    }
+    const modsDir = path18.join(this.workDir, "mods");
+    await fsp15.mkdir(modsDir, { recursive: true });
+    const desiredSources = [];
+    if (this.opts.serverRuntime.loader === "fabric") {
+      desiredSources.push(this.opts.serverRuntime.fabricApiJar);
+    }
+    desiredSources.push(...this.modJars);
+    const desiredNames = new Set(desiredSources.map((s) => path18.basename(s)));
+    for (const entry of await fsp15.readdir(modsDir)) {
+      if (entry.endsWith(".jar") && !desiredNames.has(entry)) {
+        await fsp15.rm(path18.join(modsDir, entry), { force: true, maxRetries: 10, retryDelay: 150 });
+      }
+    }
+    for (const src of desiredSources) {
+      const dest = path18.join(modsDir, path18.basename(src));
+      let needsCopy = true;
+      try {
+        const [srcStat, destStat] = await Promise.all([fsp15.stat(src), fsp15.stat(dest)]);
+        if (srcStat.size === destStat.size && destStat.mtimeMs >= srcStat.mtimeMs) {
+          needsCopy = false;
+        }
+      } catch {
+        needsCopy = true;
+      }
+      if (needsCopy) {
+        await fsp15.copyFile(src, dest);
+      }
+    }
+    const mem = this.opts.memoryMb ?? 1536;
+    if (this.opts.serverRuntime.loader === "fabric") {
+      return {
+        launchArgs: [
+          "-Xms512M",
+          `-Xmx${mem}M`,
+          "-jar",
+          this.opts.serverRuntime.launcherJar,
+          "nogui"
+        ]
+      };
+    }
+    const targetLibDir = path18.join(this.opts.serverRuntime.serverRootDir, "libraries");
+    const workLibDir = path18.join(this.workDir, "libraries");
+    try {
+      await fsp15.lstat(workLibDir);
+    } catch {
+      await fsp15.symlink(targetLibDir, workLibDir, process.platform === "win32" ? "junction" : "dir");
+    }
+    return {
+      launchArgs: [
+        "-Xms512M",
+        `-Xmx${mem}M`,
+        `@${this.opts.serverRuntime.argsFilePath}`,
+        "nogui"
+      ]
+    };
+  }
+  async start(timeoutMs = 12e4) {
+    if (this.running)
+      return {};
+    const paths = getSpyglassPaths();
+    reapOrphanedProcesses(paths);
+    const { launchArgs } = await this.prepareWorkspace();
+    this.ready = false;
+    this.errors.length = 0;
+    const proc = spawn5(this.opts.java.executable, launchArgs, {
+      cwd: this.workDir,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true
+    });
+    this.proc = proc;
+    if (proc.pid) {
+      registerManagedProcess({
+        pid: proc.pid,
+        role: "server",
+        parentPid: process.pid,
+        startedAt: (/* @__PURE__ */ new Date()).toISOString(),
+        instanceDir: this.workDir
+      }, paths);
+    }
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.forceKillSync();
+        reject(new Error(`${this.opts.serverRuntime.loader} server did not become ready within ${timeoutMs}ms. Last logs:
+${this.logs.slice(-25).join("\n")}`));
+      }, timeoutMs);
+      const handleChunk = (chunk) => {
+        for (const raw of chunk.toString("utf8").split(/\r?\n/)) {
+          if (!raw)
+            continue;
+          this.logs.push(raw);
+          if (this.logs.length > 1e3)
+            this.logs.shift();
+          this.opts.onLog?.(raw);
+          const parsed = parseServerLogLine(raw);
+          this.emit("log", parsed);
+          if (parsed.isExceptionLine) {
+            this.errors.push(raw);
+            this.emit("errorLine", raw);
+          }
+          if (parsed.playerJoined) {
+            this.emit("playerJoin", parsed.playerJoined);
+          }
+          if (parsed.playerLeft) {
+            this.emit("playerLeave", parsed.playerLeft);
+          }
+          if (parsed.isReady && !this.ready) {
+            this.ready = true;
+            clearTimeout(timer);
+            resolve({ startupSeconds: parsed.readySeconds });
+          }
+        }
+      };
+      proc.stdout?.on("data", handleChunk);
+      proc.stderr?.on("data", handleChunk);
+      proc.once("exit", (code, signal) => {
+        if (proc.pid) {
+          unregisterManagedProcess(proc.pid, paths);
+        }
+        if (this.proc === proc) {
+          this.proc = null;
+        }
+        const wasReady = this.ready;
+        this.ready = false;
+        this.emit("exit", code, signal);
+        if (!wasReady) {
+          clearTimeout(timer);
+          reject(new Error(`${this.opts.serverRuntime.loader} server exited early (code=${code}, signal=${signal}). Last logs:
+${this.logs.slice(-25).join("\n")}`));
+        }
+      });
+    });
+  }
+  sendCommand(command) {
+    if (!this.proc?.stdin || !this.running) {
+      throw new Error("Mod server is not running");
+    }
+    const clean = command.startsWith("/") ? command.slice(1) : command;
+    this.proc.stdin.write(`${clean}
+`);
+  }
+  async restart(newModJars, timeoutMs = 12e4) {
+    await this.stop();
+    if (newModJars) {
+      this.modJars = [...newModJars];
+    }
+    return this.start(timeoutMs);
+  }
+  forceKillSync() {
+    if (!this.proc)
+      return;
+    const proc = this.proc;
+    this.proc = null;
+    this.ready = false;
+    proc.stdin?.destroy();
+    proc.stdout?.destroy();
+    proc.stderr?.destroy();
+    if (proc.pid) {
+      killProcessTreeSync(proc.pid);
+      unregisterManagedProcess(proc.pid, getSpyglassPaths());
+    } else {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+      }
+    }
+  }
+  async stop() {
+    if (!this.proc)
+      return;
+    const proc = this.proc;
+    const pid = proc.pid;
+    try {
+      proc.stdin?.write("stop\n");
+    } catch {
+    }
+    await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (pid) {
+          killProcessTreeSync(pid);
+        } else {
+          try {
+            proc.kill("SIGKILL");
+          } catch {
+          }
+        }
+        resolve();
+      }, 8e3);
+      timer.unref();
+      proc.once("exit", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    proc.stdin?.destroy();
+    proc.stdout?.destroy();
+    proc.stderr?.destroy();
+    if (pid) {
+      unregisterManagedProcess(pid, getSpyglassPaths());
+    }
+    if (this.proc === proc) {
+      this.proc = null;
+    }
+    this.ready = false;
+  }
+};
+
 // packages/mcp/dist/session.js
 var Vec3Schema = z3.object({
   x: z3.number(),
@@ -4416,42 +4805,60 @@ var TitleCardSchema = z3.object({
   backdrop: z3.enum(["blurred_world", "gradient_slate", "dark_studio"]).optional(),
   backgroundImage: z3.string().optional()
 });
+var ExtraPlayerConfigSchema = z3.object({
+  id: z3.string().min(1),
+  username: z3.string().min(1).max(16),
+  skin: z3.string().min(1).optional(),
+  skinModel: SkinModelSchema.optional(),
+  cape: z3.string().min(1).optional(),
+  displayName: z3.string().optional(),
+  showNameTag: z3.boolean().optional(),
+  op: z3.boolean().default(false),
+  width: z3.number().int().min(320).max(3840).optional(),
+  height: z3.number().int().min(240).max(2160).optional()
+});
 var INTERACTIVE_ACTION_SCHEMAS = [
-  z3.object({ type: z3.literal("command"), command: z3.string().min(1) }),
+  z3.object({ type: z3.literal("command"), actor: z3.string().optional(), command: z3.string().min(1) }),
   z3.object({ type: z3.literal("console"), command: z3.string().min(1) }),
   z3.object({ type: z3.literal("wait"), ms: z3.number().int().min(10).max(3e4) }),
   z3.object({
     type: z3.literal("wait_ready"),
+    actor: z3.string().optional(),
     settleFrames: z3.number().int().min(1).max(60).optional(),
     timeoutMs: z3.number().int().positive().optional()
   }),
   z3.object({
     type: z3.literal("wait_for"),
+    actor: z3.string().optional(),
     event: z3.enum(["gui_open", "gui_close", "chat", "title", "actionbar"]),
     contains: z3.string().optional(),
     timeoutMs: z3.number().int().positive().default(1e4)
   }),
   z3.object({
     type: z3.literal("click_slot"),
+    actor: z3.string().optional(),
     slot: z3.number().int().nonnegative(),
     button: z3.enum(["left", "right", "shift_left", "shift_right", "middle", "drop"]).default("left")
   }),
   z3.object({
     type: z3.literal("hover_slot"),
+    actor: z3.string().optional(),
     slot: z3.number().int().nonnegative(),
     shift: z3.boolean().default(false),
     ctrl: z3.boolean().default(false),
     alt: z3.boolean().default(false)
   }),
-  z3.object({ type: z3.literal("clear_hover") }),
-  z3.object({ type: z3.literal("close_screen") }),
+  z3.object({ type: z3.literal("clear_hover"), actor: z3.string().optional() }),
+  z3.object({ type: z3.literal("close_screen"), actor: z3.string().optional() }),
   z3.object({
     type: z3.literal("use_item"),
+    actor: z3.string().optional(),
     hand: z3.enum(["main", "off"]).default("main"),
     slot: z3.number().int().min(0).max(8).optional()
   }),
   z3.object({
     type: z3.literal("interact_block"),
+    actor: z3.string().optional(),
     x: z3.number().int(),
     y: z3.number().int(),
     z: z3.number().int(),
@@ -4461,6 +4868,7 @@ var INTERACTIVE_ACTION_SCHEMAS = [
   }),
   z3.object({
     type: z3.literal("click_widget"),
+    actor: z3.string().optional(),
     index: z3.number().int().nonnegative().optional(),
     label: z3.string().min(1).optional(),
     x: z3.number().optional(),
@@ -4469,6 +4877,7 @@ var INTERACTIVE_ACTION_SCHEMAS = [
   }),
   z3.object({
     type: z3.literal("type_text"),
+    actor: z3.string().optional(),
     text: z3.string(),
     widgetIndex: z3.number().int().nonnegative().optional(),
     widgetLabel: z3.string().min(1).optional(),
@@ -4477,14 +4886,16 @@ var INTERACTIVE_ACTION_SCHEMAS = [
   }),
   z3.object({
     type: z3.literal("press_key"),
+    actor: z3.string().optional(),
     key: z3.string().min(1),
     shift: z3.boolean().default(false),
     ctrl: z3.boolean().default(false),
     alt: z3.boolean().default(false)
   }),
-  z3.object({ type: z3.literal("clear_chat") }),
+  z3.object({ type: z3.literal("clear_chat"), actor: z3.string().optional() }),
   z3.object({
     type: z3.literal("camera"),
+    actor: z3.string().optional(),
     x: z3.number(),
     y: z3.number(),
     z: z3.number(),
@@ -4496,6 +4907,7 @@ var INTERACTIVE_ACTION_SCHEMAS = [
   }),
   z3.object({
     type: z3.literal("frame_box"),
+    actor: z3.string().optional(),
     min: Vec3Schema,
     max: Vec3Schema,
     angle: FramingAngleSchema.default("three_quarter"),
@@ -4504,13 +4916,14 @@ var INTERACTIVE_ACTION_SCHEMAS = [
   }),
   z3.object({
     type: z3.literal("frame_display"),
+    actor: z3.string().optional(),
     contains: z3.string().optional(),
     angle: FramingAngleSchema.default("three_quarter"),
     fov: z3.number().min(15).max(120).default(48),
     padding: z3.number().min(0).max(2).default(0.45),
     boxRadius: z3.number().positive().default(1.2)
   }),
-  z3.object({ type: z3.literal("reset_camera") }),
+  z3.object({ type: z3.literal("reset_camera"), actor: z3.string().optional() }),
   z3.object({
     type: z3.literal("build_studio"),
     preset: z3.enum(["pedestal", "plaza", "dark_void"]).default("pedestal"),
@@ -4518,6 +4931,7 @@ var INTERACTIVE_ACTION_SCHEMAS = [
   }),
   z3.object({
     type: z3.literal("set_skin"),
+    actor: z3.string().optional(),
     target: z3.string().min(1).default("self"),
     skin: z3.string().min(1),
     model: SkinModelSchema.optional(),
@@ -4527,10 +4941,12 @@ var INTERACTIVE_ACTION_SCHEMAS = [
   }),
   z3.object({
     type: z3.literal("clear_skin"),
+    actor: z3.string().optional(),
     target: z3.string().optional()
   }),
   z3.object({
     type: z3.literal("set_name"),
+    actor: z3.string().optional(),
     target: z3.string().min(1).default("self"),
     displayName: z3.string().optional(),
     showNameTag: z3.boolean().optional()
@@ -4586,6 +5002,7 @@ var INTERACTIVE_ACTION_SCHEMAS = [
   }),
   z3.object({
     type: z3.literal("rig"),
+    actor: z3.string().optional(),
     target: z3.string().min(1).default("self"),
     preset: RigPresetSchema.optional(),
     mode: z3.enum(["set", "add"]).default("set"),
@@ -4596,14 +5013,81 @@ var INTERACTIVE_ACTION_SCHEMAS = [
   }),
   z3.object({
     type: z3.literal("clear_rig"),
+    actor: z3.string().optional(),
     target: z3.string().optional()
+  }),
+  z3.object({
+    type: z3.literal("move_to"),
+    actor: z3.string().optional(),
+    x: z3.number(),
+    y: z3.number().optional(),
+    z: z3.number(),
+    sprint: z3.boolean().default(false),
+    sneak: z3.boolean().default(false),
+    autoJump: z3.boolean().default(true),
+    lookAt: Vec3Schema.optional(),
+    lookAtEntity: z3.string().optional(),
+    stopDistance: z3.number().positive().default(0.45),
+    timeoutMs: z3.number().int().min(100).max(12e4).default(15e3),
+    wait: z3.boolean().default(true)
+  }),
+  z3.object({
+    type: z3.literal("player_input"),
+    actor: z3.string().optional(),
+    forward: z3.number().min(-1).max(1).optional(),
+    strafe: z3.number().min(-1).max(1).optional(),
+    sprint: z3.boolean().optional(),
+    sneak: z3.boolean().optional(),
+    jump: z3.boolean().optional(),
+    yaw: z3.number().optional(),
+    pitch: z3.number().optional(),
+    lookAt: Vec3Schema.optional(),
+    lookAtEntity: z3.string().optional(),
+    durationMs: z3.number().int().min(0).max(6e4).optional(),
+    stop: z3.boolean().optional(),
+    wait: z3.boolean().default(false)
+  }),
+  z3.object({
+    type: z3.literal("look_at"),
+    actor: z3.string().optional(),
+    x: z3.number().optional(),
+    y: z3.number().optional(),
+    z: z3.number().optional(),
+    target: z3.string().optional()
+  }),
+  z3.object({
+    type: z3.literal("swing_hand"),
+    actor: z3.string().optional(),
+    hand: z3.enum(["main", "off"]).default("main")
+  }),
+  z3.object({
+    type: z3.literal("chat"),
+    actor: z3.string().optional(),
+    message: z3.string().min(1)
+  }),
+  z3.object({
+    type: z3.literal("add_player"),
+    ...ExtraPlayerConfigSchema.shape
+  }),
+  z3.object({
+    type: z3.literal("remove_player"),
+    id: z3.string().min(1)
   })
 ];
 var ClipStepSchema = z3.discriminatedUnion("type", INTERACTIVE_ACTION_SCHEMAS);
 var RunActionSchema = z3.discriminatedUnion("type", [
   ...INTERACTIVE_ACTION_SCHEMAS,
   z3.object({
+    type: z3.literal("parallel"),
+    tracks: z3.array(z3.object({
+      actor: z3.string().optional(),
+      delayMs: z3.number().int().min(0).max(6e4).default(0),
+      steps: z3.array(ClipStepSchema).min(1)
+    })).min(1)
+  }),
+  z3.object({
     type: z3.literal("record_orbit"),
+    actor: z3.string().optional(),
     name: z3.string().min(1),
     center: Vec3Schema.optional(),
     targetDisplay: z3.string().optional(),
@@ -4624,6 +5108,7 @@ var RunActionSchema = z3.discriminatedUnion("type", [
   }),
   z3.object({
     type: z3.literal("record_path"),
+    actor: z3.string().optional(),
     name: z3.string().min(1),
     keyframes: z3.array(CameraKeyframeSchema).min(2),
     lookAt: Vec3Schema.optional(),
@@ -4647,6 +5132,7 @@ var RunActionSchema = z3.discriminatedUnion("type", [
   }),
   z3.object({
     type: z3.literal("record_clip"),
+    actor: z3.string().optional(),
     name: z3.string().min(1),
     actions: z3.array(ClipStepSchema).min(1),
     fps: z3.number().int().min(2).max(60).default(30),
@@ -4703,6 +5189,7 @@ var RunActionSchema = z3.discriminatedUnion("type", [
   }),
   z3.object({
     type: z3.literal("capture"),
+    actor: z3.string().optional(),
     name: z3.string().min(1),
     region: CaptureRegionSchema.default("full"),
     padding: z3.number().int().min(0).max(400).optional(),
@@ -4745,7 +5232,9 @@ var SpyglassSessionManager = class {
   env = null;
   server = null;
   client = null;
+  extraPlayers = /* @__PURE__ */ new Map();
   loader = "paper";
+  serverMode = "singleplayer";
   pluginJars = [];
   modJars = [];
   mcVersion = DEFAULT_MC_VERSION;
@@ -4761,9 +5250,18 @@ var SpyglassSessionManager = class {
   windowWidth;
   windowHeight;
   windowVisible;
+  resolvedLensJarPath;
+  resolvedShowcaseModJars = [];
+  resolvedShaderPackPath;
+  activeInstancePrefix = "mcp";
   idleTimeoutMs;
   idleTimer = null;
   activeOps = 0;
+  // Cross-POV visual state synced to all connected clients (and replayed to newly added players)
+  syncedSkins = /* @__PURE__ */ new Map();
+  syncedNames = /* @__PURE__ */ new Map();
+  syncedNpcs = /* @__PURE__ */ new Map();
+  syncedRigs = /* @__PURE__ */ new Map();
   constructor(opts) {
     this.idleTimeoutMs = opts?.idleTimeoutMs ?? parseDefaultIdleTimeoutMs();
   }
@@ -4777,11 +5275,11 @@ var SpyglassSessionManager = class {
     this.clearIdleTimer();
     if (this.idleTimeoutMs <= 0 || this.activeOps > 0)
       return;
-    if (!this.client?.running && !this.server?.running)
+    if (!this.client?.running && !this.server?.running && this.extraPlayers.size === 0)
       return;
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
-      if (this.activeOps === 0 && (this.client?.running || this.server?.running)) {
+      if (this.activeOps === 0 && (this.client?.running || this.server?.running || this.extraPlayers.size > 0)) {
         void this.stop();
       }
     }, this.idleTimeoutMs);
@@ -4798,7 +5296,7 @@ var SpyglassSessionManager = class {
     }
   }
   get isActive() {
-    if (this.loader === "paper") {
+    if (this.serverMode === "server") {
       return Boolean(this.server?.isReady && this.client?.running && this.client.rpc.connected);
     }
     return Boolean(this.client?.running && this.client.rpc.connected);
@@ -4809,14 +5307,64 @@ var SpyglassSessionManager = class {
   get playerUsername() {
     return this.username;
   }
+  getAllClients() {
+    const out = [];
+    if (this.client?.running && this.client.rpc.connected) {
+      out.push({ id: "main", username: this.username, client: this.client });
+    }
+    for (const ep of this.extraPlayers.values()) {
+      if (ep.client.running && ep.client.rpc.connected) {
+        out.push({ id: ep.id, username: ep.username, client: ep.client });
+      }
+    }
+    return out;
+  }
+  resolveActorClient(actor) {
+    this.assertReady();
+    if (!actor || actor === "main" || actor === "self" || actor.toLowerCase() === this.username.toLowerCase()) {
+      return { id: "main", username: this.username, client: this.client };
+    }
+    const lower = actor.trim().toLowerCase();
+    for (const ep of this.extraPlayers.values()) {
+      if (ep.id.toLowerCase() === lower || ep.username.toLowerCase() === lower) {
+        if (!ep.client.running || !ep.client.rpc.connected) {
+          throw new Error(`Extra player "${actor}" is no longer connected.`);
+        }
+        return { id: ep.id, username: ep.username, client: ep.client };
+      }
+    }
+    const known = ["main", ...Array.from(this.extraPlayers.keys())].join(", ");
+    throw new Error(`Unknown player actor "${actor}". Active players: ${known}`);
+  }
+  resolveCanonicalTarget(target, actor) {
+    const raw = (target ?? "self").trim();
+    if (!raw || raw.toLowerCase() === "self") {
+      return this.resolveActorClient(actor).username;
+    }
+    const lower = raw.toLowerCase();
+    if (lower === "main")
+      return this.username;
+    for (const ep of this.extraPlayers.values()) {
+      if (ep.id.toLowerCase() === lower)
+        return ep.username;
+    }
+    return raw;
+  }
+  async broadcastRpc(method, payload) {
+    const clients = this.getAllClients();
+    await Promise.all(clients.map(({ client }) => (
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      client.rpc.call(method, payload)
+    )));
+  }
   getCapturedErrors() {
-    if (this.loader === "paper" && this.server) {
+    if (this.serverMode === "server" && this.server) {
       return this.server.capturedErrors;
     }
     return this.client?.capturedErrors ?? [];
   }
   async sendServerCommand(command) {
-    if (this.loader === "paper" && this.server) {
+    if (this.serverMode === "server" && this.server) {
       this.server.sendCommand(command);
       return;
     }
@@ -4826,14 +5374,23 @@ var SpyglassSessionManager = class {
     return {
       active: this.isActive,
       loader: this.loader,
+      mode: this.serverMode,
       mcVersion: this.mcVersion,
       profile: this.profile,
       shadersEnabled: this.shadersEnabled,
       serverRunning: this.server?.running ?? false,
       serverAddress: this.server?.address ?? null,
-      worldName: this.loader === "paper" ? null : this.worldName,
+      worldName: this.serverMode === "server" ? null : this.worldName,
       clientRunning: this.client?.running ?? false,
       rpcConnected: this.client?.rpc.connected ?? false,
+      players: [
+        ...this.client ? [{ id: "main", username: this.username, connected: this.client.rpc.connected }] : [],
+        ...Array.from(this.extraPlayers.values()).map((p) => ({
+          id: p.id,
+          username: p.username,
+          connected: p.client.rpc.connected
+        }))
+      ],
       pluginJars: this.pluginJars,
       modJars: this.modJars,
       resourcePacks: this.resourcePacks,
@@ -4858,11 +5415,11 @@ var SpyglassSessionManager = class {
         overridePath: opts.lensModJar
       });
       const lensJar = resolvedLens.jarPath;
-      const resolvedPlugins = (opts.pluginJars ?? []).map((p) => path17.resolve(p));
-      const resolvedMods = (opts.modJars ?? []).map((m) => path17.resolve(m));
-      const resolvedResourcePacks = (opts.resourcePacks ?? []).map((r) => path17.resolve(r));
+      const resolvedPlugins = (opts.pluginJars ?? []).map((p) => path19.resolve(p));
+      const resolvedMods = (opts.modJars ?? []).map((m) => path19.resolve(m));
+      const resolvedResourcePacks = (opts.resourcePacks ?? []).map((r) => path19.resolve(r));
       for (const p of [...resolvedPlugins, ...resolvedMods, ...resolvedResourcePacks]) {
-        await fsp14.access(p);
+        await fsp16.access(p);
       }
       const sameResourcePacks = this.resourcePacks.length === resolvedResourcePacks.length && this.resourcePacks.every((p, i) => p === resolvedResourcePacks[i]);
       if (loader === "paper" && this.loader === "paper" && this.client?.running && this.client.rpc.connected && this.mcVersion === mcVersion && this.profile === profile && this.shadersEnabled === shaders && this.shaderPackSpec === shaderPackSpec && sameResourcePacks && this.windowWidth === opts.width && this.windowHeight === opts.height && this.windowVisible === opts.visible && this.server) {
@@ -4908,41 +5465,75 @@ var SpyglassSessionManager = class {
       const verTag = mcVersion === DEFAULT_MC_VERSION ? "" : `-${mcVersion}`;
       const instancePrefix = `${opts.instanceName ?? (profile === "showcase" ? "showcase" : "mcp")}${verTag}`;
       const background = opts.visible !== void 0 ? !opts.visible : void 0;
+      const requestedExtraPlayers = (opts.players ?? []).map((p) => ExtraPlayerConfigSchema.parse(p));
+      const useDedicatedServer = loader === "paper" || opts.mode === "server" || requestedExtraPlayers.length > 0;
+      this.serverMode = useDedicatedServer ? "server" : "singleplayer";
+      this.resolvedLensJarPath = lensJar;
+      this.resolvedShowcaseModJars = showcaseModJars;
+      this.resolvedShaderPackPath = resolvedShaderPackPath;
+      this.activeInstancePrefix = instancePrefix;
       try {
-        if (loader === "paper") {
-          this.server = await ManagedPaperServer.create({
-            java: this.env.java,
-            paperJar: this.env.paper.jarPath,
-            workDir: path17.join(this.env.paths.instancesDir, `${instancePrefix}-paper`),
-            pluginJars: resolvedPlugins,
-            resetWorld: opts.resetWorld
-          });
+        if (useDedicatedServer) {
+          if (loader === "paper") {
+            this.server = await ManagedPaperServer.create({
+              java: this.env.java,
+              paperJar: this.env.paper.jarPath,
+              workDir: path19.join(this.env.paths.instancesDir, `${instancePrefix}-paper`),
+              pluginJars: resolvedPlugins,
+              resetWorld: opts.resetWorld
+            });
+          } else if (loader === "fabric") {
+            const fabricSrv = await provisionFabricServer(this.env.paths, this.env.fabric);
+            this.server = await ManagedModServer.create({
+              java: this.env.java,
+              serverRuntime: fabricSrv,
+              workDir: path19.join(this.env.paths.instancesDir, `${instancePrefix}-fabric-server`),
+              modJars: resolvedMods,
+              resetWorld: opts.resetWorld,
+              worldType: this.worldType
+            });
+          } else {
+            const nfSrv = await provisionNeoForgeServer(this.env.paths, this.env.java, this.env.neoforge);
+            this.server = await ManagedModServer.create({
+              java: this.env.java,
+              serverRuntime: nfSrv,
+              workDir: path19.join(this.env.paths.instancesDir, `${instancePrefix}-neoforge-server`),
+              modJars: resolvedMods,
+              resetWorld: opts.resetWorld,
+              worldType: this.worldType
+            });
+          }
           this.client = await ManagedMinecraftClient.create({
             paths: this.env.paths,
             java: this.env.java,
             minecraft: this.env.minecraft,
-            loader: "fabric",
+            loader: clientLoader,
             fabric: this.env.fabric,
+            neoforge: this.env.neoforge,
             lensModJar: lensJar,
-            extraModJars: showcaseModJars,
+            extraModJars: loader === "paper" ? showcaseModJars : [...resolvedMods, ...showcaseModJars],
             resourcePacks: resolvedResourcePacks,
             shaderPack: resolvedShaderPackPath,
             width: opts.width,
             height: opts.height,
             background,
             username: this.username,
-            instanceName: `${instancePrefix}-client`
+            instanceName: `${instancePrefix}-${clientLoader}-client`
           });
-          const [serverStart] = await Promise.all([this.server.start(), this.client.start()]);
+          const [serverStart] = await Promise.all([this.server.start(), this.client.start(9e4)]);
           const conn = await this.client.rpc.call("connect", { host: "127.0.0.1", port: this.server.port, timeoutMs: 3e4 }, 35e3);
           if (opts.opPlayer !== false) {
             this.server.sendCommand(`op ${this.username}`);
           }
-          await this.client.rpc.call("wait_ready", { settleFrames: 4, timeoutMs: 2e4 }, 25e3);
+          await this.client.rpc.call("wait_ready", { settleFrames: 4, timeoutMs: 25e3 }, 3e4);
           await this.applyInitialAppearance(opts);
+          if (requestedExtraPlayers.length > 0) {
+            await Promise.all(requestedExtraPlayers.map((p) => this.addPlayerInternal(p)));
+          }
           return {
             status: "ready",
             loader,
+            mode: "server",
             mcVersion,
             profile,
             shadersEnabled: shaders && showcaseModJars.length > 0,
@@ -4950,8 +5541,16 @@ var SpyglassSessionManager = class {
             serverAddress: this.server.address,
             startupSeconds: serverStart.startupSeconds ?? null,
             playerName: conn.playerName,
+            players: [
+              { id: "main", username: this.username, op: opts.opPlayer !== false },
+              ...Array.from(this.extraPlayers.values()).map((ep) => ({
+                id: ep.id,
+                username: ep.username,
+                op: ep.op
+              }))
+            ],
             pluginJars: resolvedPlugins,
-            modJars: [],
+            modJars: resolvedMods,
             serverErrors: this.server.capturedErrors
           };
         }
@@ -4985,6 +5584,7 @@ var SpyglassSessionManager = class {
         return {
           status: "ready",
           loader,
+          mode: "singleplayer",
           mcVersion,
           profile,
           shadersEnabled: shaders && showcaseModJars.length > 0,
@@ -4993,6 +5593,7 @@ var SpyglassSessionManager = class {
           worldName: sp.worldName,
           startupSeconds: Number(((Date.now() - tStart) / 1e3).toFixed(2)),
           playerName: sp.playerName,
+          players: [{ id: "main", username: this.username, op: true }],
           pluginJars: [],
           modJars: resolvedMods,
           serverErrors: this.client.capturedErrors
@@ -5009,7 +5610,7 @@ var SpyglassSessionManager = class {
         throw new Error("No active Spyglass session. Call spyglass_session(action='start') first.");
       }
       if (this.loader !== "paper") {
-        const nextMods = opts.modJars ? opts.modJars.map((m) => path17.resolve(m)) : this.modJars;
+        const nextMods = opts.modJars ? opts.modJars.map((m) => path19.resolve(m)) : this.modJars;
         const res = await this.start({
           loader: this.loader,
           modJars: nextMods,
@@ -5033,9 +5634,9 @@ var SpyglassSessionManager = class {
       if (!this.server) {
         throw new Error("No active Paper server in session. Call spyglass_session(action='start') first.");
       }
-      const nextPlugins = opts.pluginJars ? opts.pluginJars.map((p) => path17.resolve(p)) : this.pluginJars;
+      const nextPlugins = opts.pluginJars ? opts.pluginJars.map((p) => path19.resolve(p)) : this.pluginJars;
       for (const p of nextPlugins) {
-        await fsp14.access(p);
+        await fsp16.access(p);
       }
       this.pluginJars = nextPlugins;
       await this.client.rpc.call("disconnect", {});
@@ -5059,14 +5660,130 @@ var SpyglassSessionManager = class {
       };
     });
   }
-  async inspect() {
+  async inspect(actor) {
     return this.withActivity(async () => {
-      this.assertReady();
-      const state = await this.client.rpc.call("get_state", {});
+      const { client } = this.resolveActorClient(actor);
+      const state = await client.rpc.call("get_state", {});
       const serverErrors = this.getCapturedErrors();
       const lintFindings = lintClientState(state, serverErrors);
       return { state, serverErrors, lintFindings };
     });
+  }
+  async addPlayer(rawCfg) {
+    return this.withActivity(async () => {
+      this.assertReady();
+      const cfg = ExtraPlayerConfigSchema.parse(rawCfg);
+      return this.addPlayerInternal(cfg);
+    });
+  }
+  async removePlayer(id) {
+    return this.withActivity(async () => {
+      const key = id.trim().toLowerCase();
+      const handle = this.extraPlayers.get(key);
+      if (!handle) {
+        return { removed: false };
+      }
+      this.extraPlayers.delete(key);
+      await handle.client.stop();
+      return { removed: true };
+    });
+  }
+  async addPlayerInternal(cfg) {
+    if (this.serverMode !== "server" || !this.server || !this.env || !this.resolvedLensJarPath) {
+      throw new Error("Extra multi-POV players require a dedicated server session (loader='paper', or loader='fabric'/'neoforge' with mode='server' or players=[...]).");
+    }
+    const key = cfg.id.trim().toLowerCase();
+    if (key === "main" || key === "self") {
+      throw new Error(`Extra player id "${cfg.id}" is reserved for the main client.`);
+    }
+    const existing = this.extraPlayers.get(key);
+    if (existing) {
+      await existing.client.stop();
+      this.extraPlayers.delete(key);
+    }
+    const clientLoader = this.loader === "neoforge" ? "neoforge" : "fabric";
+    const safeId = key.replace(/[^a-z0-9._-]/g, "_");
+    const background = this.windowVisible !== void 0 ? !this.windowVisible : void 0;
+    const extraClient = await ManagedMinecraftClient.create({
+      paths: this.env.paths,
+      java: this.env.java,
+      minecraft: this.env.minecraft,
+      loader: clientLoader,
+      fabric: this.env.fabric,
+      neoforge: this.env.neoforge,
+      lensModJar: this.resolvedLensJarPath,
+      extraModJars: this.loader === "paper" ? this.resolvedShowcaseModJars : [...this.modJars, ...this.resolvedShowcaseModJars],
+      resourcePacks: this.resourcePacks,
+      shaderPack: this.resolvedShaderPackPath,
+      width: cfg.width ?? this.windowWidth,
+      height: cfg.height ?? this.windowHeight,
+      background,
+      username: cfg.username,
+      instanceName: `${this.activeInstancePrefix}-player-${safeId}`
+    });
+    try {
+      await extraClient.start(9e4);
+      await extraClient.rpc.call("connect", { host: "127.0.0.1", port: this.server.port, timeoutMs: 3e4 }, 35e3);
+      if (cfg.op) {
+        this.server.sendCommand(`op ${cfg.username}`);
+      }
+      await extraClient.rpc.call("wait_ready", { settleFrames: 4, timeoutMs: 25e3 }, 3e4);
+      this.extraPlayers.set(key, {
+        id: cfg.id,
+        username: cfg.username,
+        client: extraClient,
+        op: cfg.op
+      });
+      await this.replayVisualStateToClient(extraClient);
+      if (cfg.skin) {
+        const resolved = await resolveSkinSpec(cfg.skin, {
+          model: cfg.skinModel,
+          cape: cfg.cape,
+          paths: this.env.paths
+        });
+        const entry = {
+          pngBase64: resolved.pngBase64,
+          model: resolved.model,
+          capeBase64: resolved.capeBase64,
+          displayName: cfg.displayName,
+          showNameTag: cfg.showNameTag
+        };
+        this.syncedSkins.set(cfg.username.toLowerCase(), entry);
+        await this.broadcastRpc("set_skin", {
+          target: cfg.username,
+          ...entry
+        });
+      } else if (cfg.displayName !== void 0 || cfg.showNameTag !== void 0) {
+        const entry = {
+          displayName: cfg.displayName,
+          showNameTag: cfg.showNameTag
+        };
+        this.syncedNames.set(cfg.username.toLowerCase(), entry);
+        await this.broadcastRpc("set_name", {
+          target: cfg.username,
+          ...entry
+        });
+      }
+      return { id: cfg.id, username: cfg.username, op: cfg.op };
+    } catch (err) {
+      await extraClient.stop();
+      this.extraPlayers.delete(key);
+      throw err;
+    }
+  }
+  async replayVisualStateToClient(client) {
+    for (const [target, skin] of this.syncedSkins.entries()) {
+      await client.rpc.call("set_skin", { target, ...skin });
+    }
+    for (const [target, name] of this.syncedNames.entries()) {
+      await client.rpc.call("set_name", { target, ...name });
+    }
+    for (const npcPayload of this.syncedNpcs.values()) {
+      await client.rpc.call("spawn_npc", npcPayload);
+    }
+    for (const [target, rigPayload] of this.syncedRigs.entries()) {
+      await client.rpc.call("set_rig", { target, ...rigPayload });
+    }
   }
   async runActions(rawActions, options) {
     return this.withActivity(() => this.runActionsInner(rawActions, options));
@@ -5074,8 +5791,8 @@ var SpyglassSessionManager = class {
   async runActionsInner(rawActions, options) {
     this.assertReady();
     const client = this.client;
-    const outDir = path17.resolve(options?.outputDir ?? ".spyglass/output");
-    await fsp14.mkdir(outDir, { recursive: true });
+    const outDir = path19.resolve(options?.outputDir ?? ".spyglass/output");
+    await fsp16.mkdir(outDir, { recursive: true });
     const preState = await client.rpc.call("get_state", {});
     const chatStartIndex = options?.chatStartIndex ?? preState.recentChat.length;
     const errorOffset = this.getCapturedErrors().length;
@@ -5126,6 +5843,17 @@ var SpyglassSessionManager = class {
           }
           break;
         }
+        case "parallel": {
+          await Promise.all(action.tracks.map(async (track) => {
+            if (track.delayMs > 0) {
+              await new Promise((r) => setTimeout(r, track.delayMs));
+            }
+            for (const step of track.steps) {
+              await this.executeInteractiveStep(step, track.actor);
+            }
+          }));
+          break;
+        }
         default:
           await this.executeInteractiveStep(action);
           break;
@@ -5139,11 +5867,12 @@ var SpyglassSessionManager = class {
     ];
     return { captures, clips, state, serverErrors, lintFindings, stepsExecuted };
   }
-  async executeInteractiveStep(action) {
-    const client = this.client;
+  async executeInteractiveStep(action, defaultActor) {
+    const stepActor = "actor" in action ? action.actor ?? defaultActor : defaultActor;
+    const getClient = () => this.resolveActorClient(stepActor).client;
     switch (action.type) {
       case "command":
-        await client.rpc.call("send_command", { command: action.command });
+        await getClient().rpc.call("send_command", { command: action.command });
         break;
       case "console":
         await this.sendServerCommand(action.command);
@@ -5152,23 +5881,23 @@ var SpyglassSessionManager = class {
         await new Promise((r) => setTimeout(r, action.ms));
         break;
       case "wait_ready":
-        await client.rpc.call("wait_ready", {
+        await getClient().rpc.call("wait_ready", {
           settleFrames: action.settleFrames ?? 3,
           timeoutMs: action.timeoutMs ?? 2e4
         }, (action.timeoutMs ?? 2e4) + 5e3);
         break;
       case "wait_for":
-        await client.rpc.waitForEvent(action.event, action.timeoutMs, (ev) => {
+        await getClient().rpc.waitForEvent(action.event, action.timeoutMs, (ev) => {
           if (!action.contains)
             return true;
           return JSON.stringify(ev.payload).toLowerCase().includes(action.contains.toLowerCase());
         });
         break;
       case "click_slot":
-        await client.rpc.call("click_slot", { slot: action.slot, button: action.button });
+        await getClient().rpc.call("click_slot", { slot: action.slot, button: action.button });
         break;
       case "hover_slot":
-        await client.rpc.call("hover_slot", {
+        await getClient().rpc.call("hover_slot", {
           slot: action.slot,
           shift: action.shift,
           ctrl: action.ctrl,
@@ -5176,16 +5905,16 @@ var SpyglassSessionManager = class {
         });
         break;
       case "clear_hover":
-        await client.rpc.call("clear_hover", {});
+        await getClient().rpc.call("clear_hover", {});
         break;
       case "close_screen":
-        await client.rpc.call("close_screen", {});
+        await getClient().rpc.call("close_screen", {});
         break;
       case "use_item":
-        await client.rpc.call("use_item", { hand: action.hand, slot: action.slot });
+        await getClient().rpc.call("use_item", { hand: action.hand, slot: action.slot });
         break;
       case "interact_block":
-        await client.rpc.call("interact_block", {
+        await getClient().rpc.call("interact_block", {
           x: action.x,
           y: action.y,
           z: action.z,
@@ -5195,7 +5924,7 @@ var SpyglassSessionManager = class {
         });
         break;
       case "click_widget":
-        await client.rpc.call("click_widget", {
+        await getClient().rpc.call("click_widget", {
           index: action.index,
           label: action.label,
           x: action.x,
@@ -5204,7 +5933,7 @@ var SpyglassSessionManager = class {
         });
         break;
       case "type_text":
-        await client.rpc.call("type_text", {
+        await getClient().rpc.call("type_text", {
           text: action.text,
           widgetIndex: action.widgetIndex,
           widgetLabel: action.widgetLabel,
@@ -5213,7 +5942,7 @@ var SpyglassSessionManager = class {
         });
         break;
       case "press_key":
-        await client.rpc.call("press_key", {
+        await getClient().rpc.call("press_key", {
           key: action.key,
           shift: action.shift,
           ctrl: action.ctrl,
@@ -5221,10 +5950,10 @@ var SpyglassSessionManager = class {
         });
         break;
       case "clear_chat":
-        await client.rpc.call("clear_chat", {});
+        await getClient().rpc.call("clear_chat", {});
         break;
       case "camera":
-        await client.rpc.call("set_camera", {
+        await getClient().rpc.call("set_camera", {
           x: action.x,
           y: action.y,
           z: action.z,
@@ -5243,10 +5972,11 @@ var SpyglassSessionManager = class {
           fov: action.fov,
           padding: action.padding
         });
-        await client.rpc.call("set_camera", { ...pose, hideHand: true });
+        await getClient().rpc.call("set_camera", { ...pose, hideHand: true });
         break;
       }
       case "frame_display": {
+        const client = getClient();
         const st = await client.rpc.call("get_state", {});
         const target = st.nearbyDisplays.find((d) => action.contains ? (d.text ?? "").toLowerCase().includes(action.contains.toLowerCase()) : true);
         if (!target) {
@@ -5264,7 +5994,7 @@ var SpyglassSessionManager = class {
         break;
       }
       case "reset_camera":
-        await client.rpc.call("reset_camera", {});
+        await getClient().rpc.call("reset_camera", {});
         break;
       case "build_studio": {
         for (const cmd of buildStudioCommands(action.preset, action.center)) {
@@ -5274,38 +6004,52 @@ var SpyglassSessionManager = class {
         break;
       }
       case "set_skin": {
+        const canonicalTarget = this.resolveCanonicalTarget(action.target, stepActor);
         const resolved = await resolveSkinSpec(action.skin, {
           model: action.model,
           cape: action.cape,
           paths: this.env?.paths ?? getSpyglassPaths()
         });
-        await client.rpc.call("set_skin", {
-          target: action.target,
+        const entry = {
           pngBase64: resolved.pngBase64,
           model: resolved.model,
           capeBase64: resolved.capeBase64,
           displayName: action.displayName,
           showNameTag: action.showNameTag
-        });
+        };
+        this.syncedSkins.set(canonicalTarget.toLowerCase(), entry);
+        await this.broadcastRpc("set_skin", { target: canonicalTarget, ...entry });
         break;
       }
-      case "clear_skin":
-        await client.rpc.call("clear_skin", { target: action.target });
+      case "clear_skin": {
+        const canonicalTarget = action.target ? this.resolveCanonicalTarget(action.target, stepActor) : void 0;
+        if (canonicalTarget) {
+          this.syncedSkins.delete(canonicalTarget.toLowerCase());
+          this.syncedNames.delete(canonicalTarget.toLowerCase());
+        } else {
+          this.syncedSkins.clear();
+          this.syncedNames.clear();
+        }
+        await this.broadcastRpc("clear_skin", { target: canonicalTarget });
         break;
-      case "set_name":
-        await client.rpc.call("set_name", {
-          target: action.target,
+      }
+      case "set_name": {
+        const canonicalTarget = this.resolveCanonicalTarget(action.target, stepActor);
+        const entry = {
           displayName: action.displayName,
           showNameTag: action.showNameTag
-        });
+        };
+        this.syncedNames.set(canonicalTarget.toLowerCase(), entry);
+        await this.broadcastRpc("set_name", { target: canonicalTarget, ...entry });
         break;
+      }
       case "spawn_npc": {
         const resolved = action.skin ? await resolveSkinSpec(action.skin, {
           model: action.skinModel,
           cape: action.cape,
           paths: this.env?.paths ?? getSpyglassPaths()
         }) : void 0;
-        await client.rpc.call("spawn_npc", {
+        const payload = {
           id: action.id,
           name: action.name,
           showNameTag: action.showNameTag,
@@ -5321,11 +6065,35 @@ var SpyglassSessionManager = class {
           capeBase64: resolved?.capeBase64,
           equipment: action.equipment,
           rig: action.rig
-        });
+        };
+        this.syncedNpcs.set(action.id.trim().toLowerCase(), payload);
+        await this.broadcastRpc("spawn_npc", payload);
         break;
       }
       case "update_npc": {
-        await client.rpc.call("update_npc", {
+        const key = action.id.trim().toLowerCase();
+        const existing = this.syncedNpcs.get(key);
+        if (existing) {
+          if (action.x !== void 0)
+            existing.x = action.x;
+          if (action.y !== void 0)
+            existing.y = action.y;
+          if (action.z !== void 0)
+            existing.z = action.z;
+          if (action.yaw !== void 0)
+            existing.yaw = action.yaw;
+          if (action.pitch !== void 0)
+            existing.pitch = action.pitch;
+          if (action.pose !== void 0)
+            existing.pose = action.pose;
+          if (action.name !== void 0)
+            existing.name = action.name;
+          if (action.showNameTag !== void 0)
+            existing.showNameTag = action.showNameTag;
+          if (action.equipment !== void 0)
+            existing.equipment = action.equipment;
+        }
+        await this.broadcastRpc("update_npc", {
           id: action.id,
           x: action.x,
           y: action.y,
@@ -5348,22 +6116,94 @@ var SpyglassSessionManager = class {
         }
         break;
       }
-      case "remove_npc":
-        await client.rpc.call("remove_npc", { id: action.id });
+      case "remove_npc": {
+        if (action.id) {
+          this.syncedNpcs.delete(action.id.trim().toLowerCase());
+        } else {
+          this.syncedNpcs.clear();
+        }
+        await this.broadcastRpc("remove_npc", { id: action.id });
         break;
-      case "rig":
-        await client.rpc.call("set_rig", {
-          target: action.target,
+      }
+      case "rig": {
+        const canonicalTarget = this.resolveCanonicalTarget(action.target, stepActor);
+        const rigBody = {
           preset: action.preset,
           mode: action.mode,
           durationMs: action.durationMs,
           easing: action.easing,
           loop: action.loop,
           bones: action.bones
-        });
+        };
+        this.syncedRigs.set(canonicalTarget.toLowerCase(), rigBody);
+        await this.broadcastRpc("set_rig", { target: canonicalTarget, ...rigBody });
         break;
-      case "clear_rig":
-        await client.rpc.call("clear_rig", { target: action.target });
+      }
+      case "clear_rig": {
+        const canonicalTarget = action.target ? this.resolveCanonicalTarget(action.target, stepActor) : void 0;
+        if (canonicalTarget) {
+          this.syncedRigs.delete(canonicalTarget.toLowerCase());
+        } else {
+          this.syncedRigs.clear();
+        }
+        await this.broadcastRpc("clear_rig", { target: canonicalTarget });
+        break;
+      }
+      case "move_to": {
+        const client = getClient();
+        const lookAtEntity = action.lookAtEntity ? this.resolveCanonicalTarget(action.lookAtEntity, stepActor) : void 0;
+        await client.rpc.call("player_control", {
+          moveTo: { x: action.x, y: action.y, z: action.z },
+          sprint: action.sprint,
+          sneak: action.sneak,
+          autoJump: action.autoJump,
+          lookAt: action.lookAt,
+          lookAtEntity,
+          stopDistance: action.stopDistance,
+          timeoutMs: action.timeoutMs,
+          wait: action.wait
+        }, action.wait ? action.timeoutMs + 5e3 : 15e3);
+        break;
+      }
+      case "player_input": {
+        const client = getClient();
+        const lookAtEntity = action.lookAtEntity ? this.resolveCanonicalTarget(action.lookAtEntity, stepActor) : void 0;
+        await client.rpc.call("player_control", {
+          forward: action.forward,
+          strafe: action.strafe,
+          sprint: action.sprint,
+          sneak: action.sneak,
+          jump: action.jump,
+          yaw: action.yaw,
+          pitch: action.pitch,
+          lookAt: action.lookAt,
+          lookAtEntity,
+          durationMs: action.durationMs,
+          stop: action.stop,
+          wait: action.wait
+        }, action.wait && action.durationMs ? action.durationMs + 5e3 : 15e3);
+        break;
+      }
+      case "look_at": {
+        const client = getClient();
+        const lookAt = action.x !== void 0 && action.y !== void 0 && action.z !== void 0 ? { x: action.x, y: action.y, z: action.z } : void 0;
+        const lookAtEntity = action.target ? this.resolveCanonicalTarget(action.target, stepActor) : void 0;
+        await client.rpc.call("player_control", { lookAt, lookAtEntity });
+        break;
+      }
+      case "swing_hand":
+        await getClient().rpc.call("player_control", { swingHand: action.hand });
+        break;
+      case "chat":
+        await getClient().rpc.call("player_control", { chat: action.message });
+        break;
+      case "add_player": {
+        const { type: _t, ...cfg } = action;
+        await this.addPlayerInternal(cfg);
+        break;
+      }
+      case "remove_player":
+        await this.removePlayer(action.id);
         break;
     }
   }
@@ -5376,24 +6216,32 @@ var SpyglassSessionManager = class {
         cape: opts.cape,
         paths: this.env?.paths ?? getSpyglassPaths()
       });
-      await this.client.rpc.call("set_skin", {
-        target: "self",
+      const entry = {
         pngBase64: resolved.pngBase64,
         model: resolved.model,
         capeBase64: resolved.capeBase64,
         displayName: opts.displayName,
         showNameTag: opts.showNameTag
+      };
+      this.syncedSkins.set(this.username.toLowerCase(), entry);
+      await this.broadcastRpc("set_skin", {
+        target: this.username,
+        ...entry
       });
     } else if (opts.displayName !== void 0 || opts.showNameTag !== void 0) {
-      await this.client.rpc.call("set_name", {
-        target: "self",
+      const entry = {
         displayName: opts.displayName,
         showNameTag: opts.showNameTag
+      };
+      this.syncedNames.set(this.username.toLowerCase(), entry);
+      await this.broadcastRpc("set_name", {
+        target: this.username,
+        ...entry
       });
     }
   }
   async executeRecordPath(action, outDir) {
-    const client = this.client;
+    const client = this.resolveActorClient(action.actor).client;
     let lookAt = action.lookAt;
     if (!lookAt && action.targetDisplay) {
       const st = await client.rpc.call("get_state", {});
@@ -5431,7 +6279,7 @@ var SpyglassSessionManager = class {
     });
     const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
     const ext = `.${action.format}`;
-    const outPath = path17.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
+    const outPath = path19.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
     const ffmpegPath = await findFfmpeg() ?? void 0;
     if (!ffmpegPath) {
       throw new Error("ffmpeg not found on PATH (required for record_path).");
@@ -5471,10 +6319,10 @@ var SpyglassSessionManager = class {
     }
   }
   async executeRecordClip(action, outDir) {
-    const client = this.client;
+    const client = this.resolveActorClient(action.actor).client;
     const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
     const ext = `.${action.format}`;
-    const outPath = path17.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
+    const outPath = path19.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
     if (action.mode === "realtime" && action.region === "full") {
       const ffmpegPath = await findFfmpeg() ?? void 0;
       if (!ffmpegPath) {
@@ -5573,20 +6421,20 @@ var SpyglassSessionManager = class {
       if (fromBatch)
         return fromBatch.path;
       const candidates = [
-        path17.resolve(ref),
-        path17.resolve(outDir, ref),
-        path17.resolve(outDir, `${ref}.mp4`),
-        path17.resolve(outDir, `${ref}.webp`)
+        path19.resolve(ref),
+        path19.resolve(outDir, ref),
+        path19.resolve(outDir, `${ref}.mp4`),
+        path19.resolve(outDir, `${ref}.webp`)
       ];
       for (const c of candidates) {
-        if (fs8.existsSync(c))
+        if (fs9.existsSync(c))
           return c;
       }
       throw new Error(`compose_video: could not locate clip "${ref}"`);
     };
     const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
     const ext = `.${action.format}`;
-    const outPath = path17.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
+    const outPath = path19.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
     const res = await composeVideo({
       segments: action.segments.map((s) => ({
         inputPath: resolveClipPath(s.clip),
@@ -5608,7 +6456,7 @@ var SpyglassSessionManager = class {
       transitionDurationSec: action.transitionDurationSec,
       intro: action.intro,
       outro: action.outro,
-      audioPath: action.audioPath ? path17.resolve(action.audioPath) : void 0,
+      audioPath: action.audioPath ? path19.resolve(action.audioPath) : void 0,
       audioVolume: action.audioVolume,
       audioFadeSec: action.audioFadeSec
     });
@@ -5628,13 +6476,13 @@ var SpyglassSessionManager = class {
         return Buffer.from(fromBatch.base64, "base64");
       }
       const candidates = [
-        path17.resolve(ref),
-        path17.resolve(outDir, ref),
-        path17.resolve(outDir, `${ref}.png`)
+        path19.resolve(ref),
+        path19.resolve(outDir, ref),
+        path19.resolve(outDir, `${ref}.png`)
       ];
       for (const candidate of candidates) {
-        if (fs8.existsSync(candidate)) {
-          return fsp14.readFile(candidate);
+        if (fs9.existsSync(candidate)) {
+          return fsp16.readFile(candidate);
         }
       }
       throw new Error(`compare_card: could not find capture or file "${ref}"`);
@@ -5656,8 +6504,8 @@ var SpyglassSessionManager = class {
     });
     const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
     const baseName = safeName.endsWith(".png") ? safeName.slice(0, -4) : safeName;
-    const outPath = path17.join(outDir, `${baseName}.png`);
-    await fsp14.writeFile(outPath, card.buffer);
+    const outPath = path19.join(outDir, `${baseName}.png`);
+    await fsp16.writeFile(outPath, card.buffer);
     return {
       name: action.name,
       path: outPath,
@@ -5669,7 +6517,7 @@ var SpyglassSessionManager = class {
     };
   }
   async executeRecordOrbit(action, outDir) {
-    const client = this.client;
+    const client = this.resolveActorClient(action.actor).client;
     let center = action.center;
     if (!center) {
       const st = await client.rpc.call("get_state", {});
@@ -5693,7 +6541,7 @@ var SpyglassSessionManager = class {
     });
     const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
     const ext = `.${action.format}`;
-    const outPath = path17.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
+    const outPath = path19.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
     const ffmpegPath = await findFfmpeg() ?? void 0;
     if (!ffmpegPath) {
       throw new Error("ffmpeg not found on PATH (required for record_orbit).");
@@ -5730,10 +6578,10 @@ var SpyglassSessionManager = class {
     };
   }
   async executeCapture(action, outDir) {
-    const client = this.client;
+    const client = this.resolveActorClient(action.actor).client;
     const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
     const baseName = safeName.endsWith(".png") ? safeName.slice(0, -4) : safeName;
-    const outPath = path17.join(outDir, `${baseName}.png`);
+    const outPath = path19.join(outDir, `${baseName}.png`);
     if (action.hoverSlots && action.hoverSlots.length > 0) {
       const tiles = [];
       await client.rpc.call("clear_hover", {});
@@ -5761,7 +6609,7 @@ var SpyglassSessionManager = class {
       }
       await client.rpc.call("clear_hover", {});
       const sheet = await composeContactSheet(tiles, { columns: 2, maxTileWidth: 720 });
-      await fsp14.writeFile(outPath, sheet.buffer);
+      await fsp16.writeFile(outPath, sheet.buffer);
       const mt2 = action.checkMissingTextures ? await detectMissingTexture(baseImg) : { detected: false };
       return {
         name: action.name,
@@ -5794,7 +6642,7 @@ var SpyglassSessionManager = class {
       height = cropped.height;
       cropBox = cropped.box;
     }
-    await fsp14.writeFile(outPath, pngBuf);
+    await fsp16.writeFile(outPath, pngBuf);
     const mt = action.checkMissingTextures ? await detectMissingTexture(pngBuf) : { detected: false };
     let overlayPath;
     let overlayBase64;
@@ -5805,8 +6653,8 @@ var SpyglassSessionManager = class {
           guiScale: shot.guiScale ?? state.guiScale ?? 1,
           cropOrigin: normalizeCropOrigin(cropBox)
         });
-        overlayPath = path17.join(outDir, `${baseName}.overlay.png`);
-        await fsp14.writeFile(overlayPath, overlayBuf);
+        overlayPath = path19.join(outDir, `${baseName}.overlay.png`);
+        await fsp16.writeFile(overlayPath, overlayBuf);
         overlayBase64 = overlayBuf.toString("base64");
       }
     }
@@ -5820,8 +6668,8 @@ var SpyglassSessionManager = class {
         subtitle: action.showcaseCard.subtitle,
         padding: action.showcaseCard.padding
       });
-      cardPath = path17.join(outDir, `${baseName}.card.png`);
-      await fsp14.writeFile(cardPath, card.buffer);
+      cardPath = path19.join(outDir, `${baseName}.card.png`);
+      await fsp16.writeFile(cardPath, card.buffer);
       cardBase64 = card.buffer.toString("base64");
     }
     return {
@@ -5841,15 +6689,29 @@ var SpyglassSessionManager = class {
   forceKillSync() {
     this.clearIdleTimer();
     this.client?.forceKillSync();
+    for (const ep of this.extraPlayers.values()) {
+      ep.client.forceKillSync();
+    }
+    this.extraPlayers.clear();
     this.server?.forceKillSync();
     this.client = null;
     this.server = null;
+    this.syncedSkins.clear();
+    this.syncedNames.clear();
+    this.syncedNpcs.clear();
+    this.syncedRigs.clear();
   }
   async stop() {
     this.clearIdleTimer();
-    await Promise.allSettled([this.client?.stop(), this.server?.stop()]);
+    const extraStops = Array.from(this.extraPlayers.values()).map((ep) => ep.client.stop());
+    this.extraPlayers.clear();
+    await Promise.allSettled([this.client?.stop(), ...extraStops, this.server?.stop()]);
     this.client = null;
     this.server = null;
+    this.syncedSkins.clear();
+    this.syncedNames.clear();
+    this.syncedNpcs.clear();
+    this.syncedRigs.clear();
   }
   assertReady() {
     if (!this.isActive) {
@@ -5859,9 +6721,9 @@ var SpyglassSessionManager = class {
 };
 
 // packages/mcp/dist/shotfile.js
-import fs9 from "node:fs";
-import fsp15 from "node:fs/promises";
-import path18 from "node:path";
+import fs10 from "node:fs";
+import fsp17 from "node:fs/promises";
+import path20 from "node:path";
 import YAML from "yaml";
 import { z as z4 } from "zod";
 var SceneAssertSchema = z4.object({
@@ -5884,6 +6746,8 @@ var SceneSchema = z4.object({
 var ShotfileSchema = z4.object({
   mcVersion: z4.string().default(DEFAULT_MC_VERSION),
   loader: z4.enum(["paper", "fabric", "neoforge"]).default("paper"),
+  mode: z4.enum(["auto", "singleplayer", "server"]).optional(),
+  players: z4.array(ExtraPlayerConfigSchema).optional(),
   profile: z4.enum(["verify", "showcase"]).default("verify"),
   shaders: z4.boolean().default(false),
   shaderPack: z4.string().min(1).optional(),
@@ -5917,33 +6781,35 @@ var ShotfileSchema = z4.object({
   }
 });
 async function loadShotfile(shotfilePath) {
-  const resolvedPath = path18.resolve(shotfilePath);
-  const raw = await fsp15.readFile(resolvedPath, "utf8");
+  const resolvedPath = path20.resolve(shotfilePath);
+  const raw = await fsp17.readFile(resolvedPath, "utf8");
   const parsed = YAML.parse(raw);
   const config = ShotfileSchema.parse(parsed);
-  return { config, baseDir: path18.dirname(resolvedPath), resolvedPath };
+  return { config, baseDir: path20.dirname(resolvedPath), resolvedPath };
 }
 async function runShotfile(shotfilePath, options) {
   const tStart = Date.now();
   const { config, baseDir, resolvedPath } = await loadShotfile(shotfilePath);
   const pluginJars = config.loader === "paper" ? [
-    ...config.plugin ? [path18.resolve(baseDir, config.plugin)] : [],
-    ...config.extraPlugins.map((p) => path18.resolve(baseDir, p))
+    ...config.plugin ? [path20.resolve(baseDir, config.plugin)] : [],
+    ...config.extraPlugins.map((p) => path20.resolve(baseDir, p))
   ] : [];
   const modJars = config.loader !== "paper" ? [
-    ...config.mod ? [path18.resolve(baseDir, config.mod)] : [],
-    ...config.mods.map((m) => path18.resolve(baseDir, m))
+    ...config.mod ? [path20.resolve(baseDir, config.mod)] : [],
+    ...config.mods.map((m) => path20.resolve(baseDir, m))
   ] : [];
-  const resourcePacks = config.resourcePacks.map((rp) => path18.resolve(baseDir, rp));
-  const shaderPack = config.shaderPack ? config.shaderPack.startsWith("modrinth:") ? config.shaderPack : path18.resolve(baseDir, config.shaderPack) : void 0;
-  const outputDir = path18.resolve(baseDir, config.outputDir);
-  const baselinesDir = path18.resolve(baseDir, config.baselinesDir);
+  const resourcePacks = config.resourcePacks.map((rp) => path20.resolve(baseDir, rp));
+  const shaderPack = config.shaderPack ? config.shaderPack.startsWith("modrinth:") ? config.shaderPack : path20.resolve(baseDir, config.shaderPack) : void 0;
+  const outputDir = path20.resolve(baseDir, config.outputDir);
+  const baselinesDir = path20.resolve(baseDir, config.baselinesDir);
   const ownedManager = !options?.manager;
   const manager = options?.manager ?? new SpyglassSessionManager();
   try {
     if (!manager.isActive || manager.activeLoader !== config.loader) {
       await manager.start({
         loader: config.loader,
+        mode: config.mode,
+        players: config.players,
         pluginJars,
         modJars,
         mcVersion: config.mcVersion,
@@ -5975,8 +6841,8 @@ async function runShotfile(shotfilePath, options) {
     for (const scene of selectedScenes) {
       const sStart = Date.now();
       const safeScene = scene.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-      const sceneOutDir = path18.join(outputDir, safeScene);
-      const sceneBaselineDir = path18.join(baselinesDir, safeScene);
+      const sceneOutDir = path20.join(outputDir, safeScene);
+      const sceneBaselineDir = path20.join(baselinesDir, safeScene);
       const prefixActions = [];
       if (config.loader === "paper") {
         if (scene.op === true) {
@@ -6013,17 +6879,17 @@ async function runShotfile(shotfilePath, options) {
       }
       const baselines = [];
       for (const cap of batch.captures) {
-        const baselinePath = path18.join(sceneBaselineDir, path18.basename(cap.path));
+        const baselinePath = path20.join(sceneBaselineDir, path20.basename(cap.path));
         if (options?.updateBaselines) {
-          await fsp15.mkdir(sceneBaselineDir, { recursive: true });
-          await fsp15.copyFile(cap.path, baselinePath);
+          await fsp17.mkdir(sceneBaselineDir, { recursive: true });
+          await fsp17.copyFile(cap.path, baselinePath);
           baselines.push({
             captureName: cap.name,
             status: "updated",
             baselinePath
           });
-        } else if (fs9.existsSync(baselinePath)) {
-          const baseBuf = await fsp15.readFile(baselinePath);
+        } else if (fs10.existsSync(baselinePath)) {
+          const baseBuf = await fsp17.readFile(baselinePath);
           const actualBuf = Buffer.from(cap.base64, "base64");
           const diff = await diffImages(baseBuf, actualBuf, {
             maxDiffPercent: rules.baseline?.maxDiffPercent ?? 1,
@@ -6033,7 +6899,7 @@ async function runShotfile(shotfilePath, options) {
           let heatmapPath;
           if (!diff.passed && diff.heatmapBuffer) {
             heatmapPath = cap.path.replace(/\.png$/i, ".diff.png");
-            await fsp15.writeFile(heatmapPath, diff.heatmapBuffer);
+            await fsp17.writeFile(heatmapPath, diff.heatmapBuffer);
             failures.push(`Visual regression in "${cap.name}": ${diff.diffPercent.toFixed(2)}% pixels changed (max ${rules.baseline?.maxDiffPercent ?? 1}%)`);
           }
           baselines.push({
@@ -6080,8 +6946,8 @@ async function runShotfile(shotfilePath, options) {
 }
 
 // packages/mcp/dist/server.js
-import fsp16 from "node:fs/promises";
-import path19 from "node:path";
+import fsp18 from "node:fs/promises";
+import path21 from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z as z5 } from "zod";
@@ -6092,7 +6958,9 @@ function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
   });
   server.tool("spyglass_session", "Start, deploy/reload, check status, or stop a local Minecraft (26.3 or 1.21.x) visual verification session (Paper plugins, Fabric mods, or NeoForge mods). Runs invisibly in the background by default (set visible=true to show the window). Always call action='stop' when done; idle sessions also auto-stop after 3 minutes.", {
     action: z5.enum(["start", "deploy", "reload", "status", "stop"]),
-    loader: z5.enum(["paper", "fabric", "neoforge"]).optional().describe("Target loader: 'paper' (default, Paper server + warm Fabric Lens client), 'fabric' (Fabric singleplayer mod), or 'neoforge' (NeoForge singleplayer mod)"),
+    loader: z5.enum(["paper", "fabric", "neoforge"]).optional().describe("Target loader: 'paper' (default, Paper server + warm Fabric Lens client), 'fabric' (Fabric mod), or 'neoforge' (NeoForge mod)"),
+    mode: z5.enum(["auto", "singleplayer", "server"]).optional().describe("Session topology for Fabric/NeoForge: 'auto' (singleplayer solo, dedicated server when players are added), 'singleplayer', or 'server' (real Fabric/NeoForge dedicated server)"),
+    players: z5.array(ExtraPlayerConfigSchema).optional().describe("Optional extra player clients to spawn & connect as separate multi-POV clients (automatically enables dedicated server mode on Paper/Fabric/NeoForge)"),
     pluginJar: z5.string().optional().describe("Path to the primary plugin JAR (when loader='paper')"),
     extraPlugins: z5.array(z5.string()).optional().describe("Optional dependency plugin JAR paths (when loader='paper')"),
     modJar: z5.string().optional().describe("Path to the primary mod JAR (when loader='fabric' or 'neoforge')"),
@@ -6139,6 +7007,8 @@ function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
           ];
           const res = await manager.start({
             loader: args.loader,
+            mode: args.mode,
+            players: args.players,
             pluginJars,
             modJars,
             mcVersion: args.mcVersion,
@@ -6187,9 +7057,11 @@ function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
       };
     }
   });
-  server.tool("spyglass_inspect", "Inspect current in-game structured telemetry (open GUI slots & lore, scoreboard, bossbars, title, actionbar, recent chat, nearby display entities, lint findings, and server errors) without taking a screenshot.", {}, async () => {
+  server.tool("spyglass_inspect", "Inspect current in-game structured telemetry (open GUI slots & lore, scoreboard, bossbars, title, actionbar, recent chat, nearby display entities, lint findings, and server errors) without taking a screenshot. Pass actor='<id>' to inspect an extra player's POV.", {
+    actor: z5.string().optional().describe("Player actor ID or username to inspect (defaults to 'main')")
+  }, async (args) => {
     try {
-      const res = await manager.inspect();
+      const res = await manager.inspect(args.actor);
       return {
         content: [{ type: "text", text: JSON.stringify(res, null, 2) }]
       };
@@ -6257,8 +7129,8 @@ function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
   }, async (args) => {
     try {
       const [baseBuf, actualBuf] = await Promise.all([
-        fsp16.readFile(path19.resolve(args.baselinePath)),
-        fsp16.readFile(path19.resolve(args.actualPath))
+        fsp18.readFile(path21.resolve(args.baselinePath)),
+        fsp18.readFile(path21.resolve(args.actualPath))
       ]);
       const diff = await diffImages(baseBuf, actualBuf, {
         maxDiffPercent: args.maxDiffPercent,
@@ -6266,9 +7138,9 @@ function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
         generateHeatmap: true
       });
       if (args.heatmapOutPath && diff.heatmapBuffer) {
-        const out = path19.resolve(args.heatmapOutPath);
-        await fsp16.mkdir(path19.dirname(out), { recursive: true });
-        await fsp16.writeFile(out, diff.heatmapBuffer);
+        const out = path21.resolve(args.heatmapOutPath);
+        await fsp18.mkdir(path21.dirname(out), { recursive: true });
+        await fsp18.writeFile(out, diff.heatmapBuffer);
       }
       const content = [];
       if (diff.heatmapBuffer) {
@@ -6416,8 +7288,8 @@ function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
   }, async (args) => {
     try {
       const [leftBuf, rightBuf] = await Promise.all([
-        fsp16.readFile(path19.resolve(args.leftPath)),
-        fsp16.readFile(path19.resolve(args.rightPath))
+        fsp18.readFile(path21.resolve(args.leftPath)),
+        fsp18.readFile(path21.resolve(args.rightPath))
       ]);
       const card = await renderComparisonCard(leftBuf, rightBuf, {
         mode: args.mode,
@@ -6429,9 +7301,9 @@ function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
         backdrop: args.backdrop,
         maxWidth: args.maxWidth
       });
-      const out = path19.resolve(args.outputPath);
-      await fsp16.mkdir(path19.dirname(out), { recursive: true });
-      await fsp16.writeFile(out, card.buffer);
+      const out = path21.resolve(args.outputPath);
+      await fsp18.mkdir(path21.dirname(out), { recursive: true });
+      await fsp18.writeFile(out, card.buffer);
       return {
         content: [
           { type: "image", data: card.buffer.toString("base64"), mimeType: "image/png" },
@@ -6683,27 +7555,27 @@ async function cmdDoctor(args) {
   }
 }
 function detectProjectLoader(cwd) {
-  if (fs10.existsSync(path20.join(cwd, "src/main/resources/META-INF/neoforge.mods.toml"))) {
+  if (fs11.existsSync(path22.join(cwd, "src/main/resources/META-INF/neoforge.mods.toml"))) {
     return "neoforge";
   }
-  if (fs10.existsSync(path20.join(cwd, "src/main/resources/fabric.mod.json"))) {
+  if (fs11.existsSync(path22.join(cwd, "src/main/resources/fabric.mod.json"))) {
     return "fabric";
   }
   return "paper";
 }
 async function cmdInit(args) {
   const cwd = getCallerCwd();
-  const target = path20.resolve(cwd, parseFlag(args, "--out") ?? "spyglass.yaml");
-  if (fs10.existsSync(target) && !args.includes("--force")) {
+  const target = path22.resolve(cwd, parseFlag(args, "--out") ?? "spyglass.yaml");
+  if (fs11.existsSync(target) && !args.includes("--force")) {
     throw new Error(`${target} already exists. Pass --force to overwrite.`);
   }
   const loaderArg = parseFlag(args, "--loader");
   const loader = loaderArg === "paper" || loaderArg === "fabric" || loaderArg === "neoforge" ? loaderArg : detectProjectLoader(cwd);
   let detectedJar = loader === "paper" ? "build/libs/my-plugin-1.0.0.jar" : `build/libs/my-${loader}-mod-1.0.0.jar`;
   for (const dir of ["build/libs", "target"]) {
-    const absDir = path20.join(cwd, dir);
-    if (!fs10.existsSync(absDir)) continue;
-    const jar = fs10.readdirSync(absDir).find(
+    const absDir = path22.join(cwd, dir);
+    if (!fs11.existsSync(absDir)) continue;
+    const jar = fs11.readdirSync(absDir).find(
       (f) => f.endsWith(".jar") && !f.endsWith("-sources.jar") && !f.endsWith("-javadoc.jar") && !f.endsWith("-dev.jar")
     );
     if (jar) {
@@ -6781,15 +7653,15 @@ scenes:
       baseline:
         maxDiffPercent: 1.0
 `;
-  await fsp17.mkdir(path20.dirname(target), { recursive: true });
-  await fsp17.writeFile(target, template, "utf8");
+  await fsp19.mkdir(path22.dirname(target), { recursive: true });
+  await fsp19.writeFile(target, template, "utf8");
   console.log(`Created Spyglass ${loader} shotfile -> ${target}`);
-  console.log(`Run it with: spyglass run ${path20.relative(cwd, target)}`);
+  console.log(`Run it with: spyglass run ${path22.relative(cwd, target)}`);
 }
 async function cmdRun(args) {
   const cwd = getCallerCwd();
   const positional = args.find((a) => !a.startsWith("-")) ?? "spyglass.yaml";
-  const shotfilePath = path20.resolve(cwd, positional);
+  const shotfilePath = path22.resolve(cwd, positional);
   const updateBaselines = args.includes("--update-baselines");
   const sceneFilter = parseFlag(args, "--scene");
   const lensFlag = parseFlag(args, "--lens");
@@ -6811,7 +7683,7 @@ async function cmdRun(args) {
       keepSessionOpen: false,
       updateBaselines,
       onlyScenes: sceneFilter ? sceneFilter.split(",").map((s) => s.trim()) : void 0,
-      lensModJar: lensFlag ? path20.resolve(cwd, lensFlag) : void 0,
+      lensModJar: lensFlag ? path22.resolve(cwd, lensFlag) : void 0,
       onSceneComplete: printSceneSummary
     });
     const passedCount = result.scenes.filter((s) => s.passed).length;
@@ -6841,13 +7713,13 @@ async function cmdStop() {
 async function cmdWatch(args) {
   const cwd = getCallerCwd();
   const positional = args.find((a) => !a.startsWith("-")) ?? "spyglass.yaml";
-  const shotfilePath = path20.resolve(cwd, positional);
+  const shotfilePath = path22.resolve(cwd, positional);
   const { config, baseDir } = await loadShotfile(shotfilePath);
   const artifactRel = config.loader === "paper" ? config.plugin : config.mod ?? config.mods[0];
   if (!artifactRel) {
     throw new Error("watch requires a primary plugin or mod JAR path in the shotfile.");
   }
-  const artifactPath = path20.resolve(baseDir, artifactRel);
+  const artifactPath = path22.resolve(baseDir, artifactRel);
   const lensFlag = parseFlag(args, "--lens");
   const manager = new SpyglassSessionManager({ idleTimeoutMs: 0 });
   let running = false;
@@ -6868,7 +7740,7 @@ async function cmdWatch(args) {
         manager,
         redeploy,
         keepSessionOpen: true,
-        lensModJar: lensFlag ? path20.resolve(cwd, lensFlag) : void 0,
+        lensModJar: lensFlag ? path22.resolve(cwd, lensFlag) : void 0,
         onSceneComplete: printSceneSummary
       });
       console.log(`[watch] ${res.passed ? "ALL PASSED" : "FAILURES DETECTED"} \u2014 watching ${artifactPath} (Ctrl+C to stop)`);
@@ -6883,9 +7755,9 @@ async function cmdWatch(args) {
     }
   };
   await execute(false);
-  const watchDir = path20.dirname(artifactPath);
-  const targetFile = path20.basename(artifactPath);
-  const watcher = fs10.watch(watchDir, (_ev, filename) => {
+  const watchDir = path22.dirname(artifactPath);
+  const targetFile = path22.basename(artifactPath);
+  const watcher = fs11.watch(watchDir, (_ev, filename) => {
     if (filename && filename.toString() !== targetFile) return;
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => void execute(true), 600);
@@ -6906,19 +7778,19 @@ async function cmdDiff(args) {
   if (positional.length < 2) {
     throw new Error("Usage: spyglass diff <baseline.png> <actual.png> [--out diff.png] [--max 0.5]");
   }
-  const basePath = path20.resolve(cwd, positional[0]);
-  const actualPath = path20.resolve(cwd, positional[1]);
+  const basePath = path22.resolve(cwd, positional[0]);
+  const actualPath = path22.resolve(cwd, positional[1]);
   const outFlag = parseFlag(args, "--out");
   const maxFlag = parseFlag(args, "--max");
-  const [baseBuf, actualBuf] = await Promise.all([fsp17.readFile(basePath), fsp17.readFile(actualPath)]);
+  const [baseBuf, actualBuf] = await Promise.all([fsp19.readFile(basePath), fsp19.readFile(actualPath)]);
   const diff = await diffImages(baseBuf, actualBuf, {
     maxDiffPercent: maxFlag ? Number.parseFloat(maxFlag) : 0.5,
     generateHeatmap: Boolean(outFlag)
   });
   if (outFlag && diff.heatmapBuffer) {
-    const outPath = path20.resolve(cwd, outFlag);
-    await fsp17.mkdir(path20.dirname(outPath), { recursive: true });
-    await fsp17.writeFile(outPath, diff.heatmapBuffer);
+    const outPath = path22.resolve(cwd, outFlag);
+    await fsp19.mkdir(path22.dirname(outPath), { recursive: true });
+    await fsp19.writeFile(outPath, diff.heatmapBuffer);
     console.log(`Saved diff heatmap -> ${outPath}`);
   }
   console.log(
@@ -6946,15 +7818,15 @@ async function cmdCompare(args) {
       'Usage: spyglass compare <left.png> <right.png> --out compare.png [--mode split|side_by_side] [--left-label "Before"] [--right-label "After"] [--title "..."]'
     );
   }
-  const leftPath = path20.resolve(cwd, positional[0]);
-  const rightPath = path20.resolve(cwd, positional[1]);
-  const outPath = path20.resolve(cwd, parseFlag(args, "--out") ?? "comparison.png");
+  const leftPath = path22.resolve(cwd, positional[0]);
+  const rightPath = path22.resolve(cwd, positional[1]);
+  const outPath = path22.resolve(cwd, parseFlag(args, "--out") ?? "comparison.png");
   const modeArg = parseFlag(args, "--mode");
   const mode = modeArg === "side_by_side" ? "side_by_side" : "split";
   const splitArg = parseFlag(args, "--split");
   const backdropArg = parseFlag(args, "--backdrop");
   const maxWidthArg = parseFlag(args, "--max-width");
-  const [leftBuf, rightBuf] = await Promise.all([fsp17.readFile(leftPath), fsp17.readFile(rightPath)]);
+  const [leftBuf, rightBuf] = await Promise.all([fsp19.readFile(leftPath), fsp19.readFile(rightPath)]);
   const card = await renderComparisonCard(leftBuf, rightBuf, {
     mode,
     splitRatio: splitArg ? Number.parseFloat(splitArg) : void 0,
@@ -6965,8 +7837,8 @@ async function cmdCompare(args) {
     backdrop: backdropArg === "dark_studio" || backdropArg === "transparent" ? backdropArg : "gradient_slate",
     maxWidth: maxWidthArg ? Number.parseInt(maxWidthArg, 10) : void 0
   });
-  await fsp17.mkdir(path20.dirname(outPath), { recursive: true });
-  await fsp17.writeFile(outPath, card.buffer);
+  await fsp19.mkdir(path22.dirname(outPath), { recursive: true });
+  await fsp19.writeFile(outPath, card.buffer);
   console.log(`Saved ${card.mode} comparison card (${card.width}x${card.height}) -> ${outPath}`);
 }
 async function cmdCompose(args) {
@@ -7001,7 +7873,7 @@ async function cmdCompose(args) {
       'Usage: spyglass compose <clip1.mp4> [clip2.mp4 ...] --out trailer.mp4 [--transition fade] [--fps 30] [--width 1280] [--height 720] [--intro-title "..."] [--audio music.mp3]'
     );
   }
-  const outPath = path20.resolve(cwd, parseFlag(args, "--out") ?? "trailer.mp4");
+  const outPath = path22.resolve(cwd, parseFlag(args, "--out") ?? "trailer.mp4");
   const fmtArg = parseFlag(args, "--format");
   const format = fmtArg === "webp" || fmtArg === "gif" || fmtArg === "mp4" ? fmtArg : outPath.endsWith(".webp") ? "webp" : outPath.endsWith(".gif") ? "gif" : "mp4";
   const widthArg = parseFlag(args, "--width");
@@ -7014,7 +7886,7 @@ async function cmdCompose(args) {
   const audioArg = parseFlag(args, "--audio");
   const audioVolArg = parseFlag(args, "--audio-volume");
   const res = await composeVideo({
-    segments: positional.map((p) => ({ inputPath: path20.resolve(cwd, p) })),
+    segments: positional.map((p) => ({ inputPath: path22.resolve(cwd, p) })),
     outputPath: outPath,
     format,
     width: widthArg ? Number.parseInt(widthArg, 10) : void 0,
@@ -7031,7 +7903,7 @@ async function cmdCompose(args) {
       title: outroTitle,
       subtitle: parseFlag(args, "--outro-subtitle")
     } : void 0,
-    audioPath: audioArg ? path20.resolve(cwd, audioArg) : void 0,
+    audioPath: audioArg ? path22.resolve(cwd, audioArg) : void 0,
     audioVolume: audioVolArg ? Number.parseFloat(audioVolArg) : void 0
   });
   console.log(
@@ -7043,22 +7915,22 @@ async function cmdSmoke(args) {
   const mcVersion = parseFlag(args, "--mc") ?? DEFAULT_MC_VERSION;
   const lensFlag = parseFlag(args, "--lens");
   const lensJar = (await ensureLensJar(getSpyglassPaths(), "fabric", mcVersion, {
-    overridePath: lensFlag ? path20.resolve(cwd, lensFlag) : void 0
+    overridePath: lensFlag ? path22.resolve(cwd, lensFlag) : void 0
   })).jarPath;
-  const pluginJar = path20.resolve(
+  const pluginJar = path22.resolve(
     cwd,
     parseFlag(args, "--plugin") ?? "fixtures/demo-plugin/build/libs/spyglass-demo-plugin-0.1.0.jar"
   );
-  const outDir = path20.resolve(cwd, parseFlag(args, "--out") ?? ".spyglass/smoke");
+  const outDir = path22.resolve(cwd, parseFlag(args, "--out") ?? ".spyglass/smoke");
   const testReconnect = !args.includes("--no-reconnect");
-  await fsp17.access(lensJar);
-  await fsp17.access(pluginJar);
-  await fsp17.mkdir(outDir, { recursive: true });
+  await fsp19.access(lensJar);
+  await fsp19.access(pluginJar);
+  await fsp19.mkdir(outDir, { recursive: true });
   const env = await provisionAll({ mcVersion });
   const server = await ManagedPaperServer.create({
     java: env.java,
     paperJar: env.paper.jarPath,
-    workDir: path20.join(env.paths.instancesDir, "smoke-paper"),
+    workDir: path22.join(env.paths.instancesDir, "smoke-paper"),
     pluginJars: [pluginJar]
   });
   const client = await ManagedMinecraftClient.create({
@@ -7077,7 +7949,7 @@ async function cmdSmoke(args) {
     await client.rpc.call("send_command", { command: "/spyglassdemo shop" });
     await new Promise((r) => setTimeout(r, 800));
     const shot = await client.rpc.call("capture", {});
-    await fsp17.writeFile(path20.join(outDir, "shop.png"), Buffer.from(shot.base64, "base64"));
+    await fsp19.writeFile(path22.join(outDir, "shop.png"), Buffer.from(shot.base64, "base64"));
     if (testReconnect) {
       await client.rpc.call("disconnect", {});
       await server.restart([pluginJar]);
@@ -7093,13 +7965,13 @@ async function cmdSmokeM1(args) {
   const mcVersion = parseFlag(args, "--mc") ?? DEFAULT_MC_VERSION;
   const lensFlag = parseFlag(args, "--lens");
   const lensJar = (await ensureLensJar(getSpyglassPaths(), "fabric", mcVersion, {
-    overridePath: lensFlag ? path20.resolve(cwd, lensFlag) : void 0
+    overridePath: lensFlag ? path22.resolve(cwd, lensFlag) : void 0
   })).jarPath;
-  const pluginJar = path20.resolve(
+  const pluginJar = path22.resolve(
     cwd,
     parseFlag(args, "--plugin") ?? "fixtures/demo-plugin/build/libs/spyglass-demo-plugin-0.1.0.jar"
   );
-  const outDir = path20.resolve(cwd, parseFlag(args, "--out") ?? ".spyglass/smoke-m1");
+  const outDir = path22.resolve(cwd, parseFlag(args, "--out") ?? ".spyglass/smoke-m1");
   const manager = new SpyglassSessionManager({ idleTimeoutMs: 0 });
   try {
     await manager.start({
@@ -7141,14 +8013,14 @@ async function cmdSmokeMod(loader, args) {
   const mcVersion = parseFlag(args, "--mc") ?? DEFAULT_MC_VERSION;
   const lensFlag = parseFlag(args, "--lens");
   const modFlag = parseFlag(args, "--mod");
-  const outDir = path20.resolve(cwd, parseFlag(args, "--out") ?? `.spyglass/smoke-${loader}`);
+  const outDir = path22.resolve(cwd, parseFlag(args, "--out") ?? `.spyglass/smoke-${loader}`);
   const manager = new SpyglassSessionManager({ idleTimeoutMs: 0 });
   try {
     const startRes = await manager.start({
       loader,
-      modJars: modFlag ? [path20.resolve(cwd, modFlag)] : [],
+      modJars: modFlag ? [path22.resolve(cwd, modFlag)] : [],
       mcVersion,
-      lensModJar: lensFlag ? path20.resolve(cwd, lensFlag) : void 0,
+      lensModJar: lensFlag ? path22.resolve(cwd, lensFlag) : void 0,
       resetWorld: true,
       worldType: "flat",
       instanceName: `smoke-${loader}`
