@@ -908,44 +908,110 @@ async function probeDurationSec(ffmpegExe, filePath) {
   }
   return 2;
 }
-async function renderTitleCardPng(width, height, spec) {
-  const isFlat = spec.backdrop === "dark_studio";
-  const bg = isFlat ? `<rect width="${width}" height="${height}" fill="#09090b"/>` : `<defs>
-        <linearGradient id="onyxBg" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stop-color="#09090b"/>
-          <stop offset="52%" stop-color="#111114"/>
-          <stop offset="100%" stop-color="#070709"/>
-        </linearGradient>
-        <radialGradient id="onyxGlow" cx="50%" cy="46%" r="58%">
-          <stop offset="0%" stop-color="rgba(255,255,255,0.065)"/>
-          <stop offset="55%" stop-color="rgba(255,255,255,0.015)"/>
-          <stop offset="100%" stop-color="rgba(0,0,0,0)"/>
-        </radialGradient>
-        <radialGradient id="vignette" cx="50%" cy="50%" r="72%">
-          <stop offset="60%" stop-color="rgba(0,0,0,0)"/>
-          <stop offset="100%" stop-color="rgba(0,0,0,0.45)"/>
-        </radialGradient>
-      </defs>
-      <rect width="${width}" height="${height}" fill="url(#onyxBg)"/>
-      <rect width="${width}" height="${height}" fill="url(#onyxGlow)"/>
-      <rect width="${width}" height="${height}" fill="url(#vignette)"/>`;
-  const titleSize = Math.max(34, Math.round(height * 0.072));
-  const subSize = Math.max(16, Math.round(height * 0.028));
-  const cy = Math.round(height * (spec.subtitle ? 0.49 : 0.52));
+async function extractClipFrame(ffmpegExe, clipPath, outPngPath, fromEnd = false) {
+  try {
+    const args = fromEnd ? ["-y", "-sseof", "-0.4", "-i", clipPath, "-frames:v", "1", outPngPath] : ["-y", "-i", clipPath, "-frames:v", "1", outPngPath];
+    await execFileAsync2(ffmpegExe, args, { timeout: 15e3 });
+    return await fsp2.readFile(outPngPath);
+  } catch {
+    if (fromEnd) {
+      return extractClipFrame(ffmpegExe, clipPath, outPngPath, false);
+    }
+    return null;
+  }
+}
+function splitEditorialTitle(raw) {
+  if (raw.includes("\n")) {
+    const [a, ...rest] = raw.split("\n");
+    return [a.trim(), rest.join(" ").trim() || null];
+  }
+  const words = raw.trim().split(/\s+/);
+  if (words.length >= 2 && raw.trim().length > 14) {
+    return [words[0], words.slice(1).join(" ")];
+  }
+  return [raw.trim(), null];
+}
+async function renderTitleCardPng(width, height, spec, backdropPng) {
+  const font = "'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif";
+  const inset = Math.max(18, Math.round(Math.min(width, height) * 0.044));
+  const leftX = Math.round(width * 0.075);
+  const titleSize = Math.max(36, Math.round(height * 0.098));
+  const subSize = Math.max(15, Math.round(height * 0.029));
+  const eyebrowSize = Math.max(11, Math.round(height * 0.018));
+  const metaSize = Math.max(10, Math.round(height * 0.0165));
+  const [line1, line2] = splitEditorialTitle(spec.title);
+  const lineGap = Math.round(titleSize * 1.08);
+  const blockH = (spec.badge ? eyebrowSize + 28 : 0) + titleSize + (line2 ? lineGap : 0) + (spec.subtitle ? subSize + 32 : 0);
+  let cursorY = Math.round((height - blockH) / 2) + eyebrowSize;
   const parts = [];
+  parts.push(`<rect x="${inset}" y="${inset}" width="${width - inset * 2}" height="${height - inset * 2}" rx="12" fill="none" stroke="rgba(255,255,255,0.085)" stroke-width="1"/>`);
   if (spec.badge) {
-    const badgeFont = Math.max(11, Math.round(height * 0.017));
-    const bw = Math.max(88, Math.round(spec.badge.length * (badgeFont * 0.72) + 34));
-    const bh = Math.max(28, Math.round(badgeFont * 2.2));
-    const bx = Math.round((width - bw) / 2);
-    const by = cy - titleSize - Math.round(bh * 0.85);
-    parts.push(`<rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="${Math.round(bh / 2)}" fill="#141418" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>`, `<text x="${width / 2}" y="${by + Math.round(bh * 0.64)}" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="${badgeFont}" font-weight="600" letter-spacing="1.6" fill="#a1a1aa">${escapeXml4(spec.badge.toUpperCase())}</text>`);
+    parts.push(`<text x="${leftX}" y="${cursorY}" font-family="${font}" font-size="${eyebrowSize}" font-weight="600" letter-spacing="2.6" fill="#a1a1aa">${escapeXml4(spec.badge.toUpperCase())}</text>`);
+    cursorY += Math.round(titleSize * 1.18);
+  } else {
+    cursorY += Math.round(titleSize * 0.82);
   }
-  parts.push(`<text x="${width / 2}" y="${cy}" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="${titleSize}" font-weight="700" letter-spacing="-0.8" fill="#fafafa">${escapeXml4(spec.title)}</text>`);
+  parts.push(`<text x="${leftX}" y="${cursorY}" font-family="${font}" font-size="${titleSize}" font-weight="700" letter-spacing="-1.6" fill="#fafafa" filter="url(#txtShadow)">${escapeXml4(line1)}</text>`);
+  if (line2) {
+    cursorY += lineGap;
+    parts.push(`<text x="${leftX}" y="${cursorY}" font-family="${font}" font-size="${titleSize}" font-weight="300" letter-spacing="-1.2" fill="#e4e4e7" filter="url(#txtShadow)">${escapeXml4(line2)}</text>`);
+  }
   if (spec.subtitle) {
-    parts.push(`<text x="${width / 2}" y="${cy + Math.round(subSize * 1.9)}" text-anchor="middle" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif" font-size="${subSize}" font-weight="400" letter-spacing="0.2" fill="#a1a1aa">${escapeXml4(spec.subtitle)}</text>`);
+    cursorY += Math.round(subSize * 2.5);
+    parts.push(`<text x="${leftX}" y="${cursorY}" font-family="${font}" font-size="${subSize}" font-weight="400" fill="#a1a1aa" filter="url(#txtShadow)">${escapeXml4(spec.subtitle)}</text>`);
   }
-  const svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">${bg}${parts.join("\n")}</svg>`;
+  const metaY = height - inset - Math.max(18, Math.round(height * 0.036));
+  const metaPadX = inset + Math.max(24, Math.round(width * 0.032));
+  if (spec.metaLeft) {
+    parts.push(`<text x="${metaPadX}" y="${metaY}" font-family="${font}" font-size="${metaSize}" font-weight="500" letter-spacing="2" fill="#71717a">${escapeXml4(spec.metaLeft.toUpperCase())}</text>`);
+  }
+  if (spec.metaRight) {
+    parts.push(`<text x="${width - metaPadX}" y="${metaY}" text-anchor="end" font-family="${font}" font-size="${metaSize}" font-weight="500" letter-spacing="2" fill="#71717a">${escapeXml4(spec.metaRight.toUpperCase())}</text>`);
+  }
+  const useBlurredWorld = spec.backdrop !== "dark_studio" && spec.backdrop !== "gradient_slate" && Boolean(backdropPng);
+  if (useBlurredWorld && backdropPng) {
+    const blurredBg = await sharp7(backdropPng).resize(width, height, { fit: "cover" }).blur(Math.max(12, Math.round(height * 0.028))).modulate({ brightness: 0.44, saturation: 0.56 }).png().toBuffer();
+    const overlaySvg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="onyxWash" x1="0%" y1="0%" x2="100%" y2="25%">
+          <stop offset="0%" stop-color="rgba(9,9,11,0.88)"/>
+          <stop offset="58%" stop-color="rgba(9,9,11,0.68)"/>
+          <stop offset="100%" stop-color="rgba(9,9,11,0.44)"/>
+        </linearGradient>
+        <radialGradient id="onyxVignette" cx="62%" cy="46%" r="72%">
+          <stop offset="0%" stop-color="rgba(0,0,0,0)"/>
+          <stop offset="100%" stop-color="rgba(5,5,7,0.72)"/>
+        </radialGradient>
+        <filter id="txtShadow" x="-10%" y="-10%" width="120%" height="120%">
+          <feDropShadow dx="0" dy="6" stdDeviation="14" flood-color="#000000" flood-opacity="0.55"/>
+        </filter>
+      </defs>
+      <rect width="${width}" height="${height}" fill="url(#onyxWash)"/>
+      <rect width="${width}" height="${height}" fill="url(#onyxVignette)"/>
+      ${parts.join("\n")}
+    </svg>`;
+    return sharp7(blurredBg).composite([{ input: Buffer.from(overlaySvg, "utf8"), left: 0, top: 0 }]).png().toBuffer();
+  }
+  const solidBg = spec.backdrop === "dark_studio" ? `<rect width="${width}" height="${height}" fill="#09090b"/>` : `<linearGradient id="onyxBg" x1="0%" y1="0%" x2="100%" y2="100%">
+           <stop offset="0%" stop-color="#0d0d10"/>
+           <stop offset="55%" stop-color="#09090b"/>
+           <stop offset="100%" stop-color="#050507"/>
+         </linearGradient>
+         <radialGradient id="onyxSpot" cx="22%" cy="32%" r="62%">
+           <stop offset="0%" stop-color="rgba(255,255,255,0.065)"/>
+           <stop offset="50%" stop-color="rgba(255,255,255,0.015)"/>
+           <stop offset="100%" stop-color="rgba(0,0,0,0)"/>
+         </radialGradient>`;
+  const svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      ${spec.backdrop === "dark_studio" ? "" : solidBg}
+      <filter id="txtShadow" x="-10%" y="-10%" width="120%" height="120%">
+        <feDropShadow dx="0" dy="4" stdDeviation="10" flood-color="#000000" flood-opacity="0.4"/>
+      </filter>
+    </defs>
+    ${spec.backdrop === "dark_studio" ? solidBg : `<rect width="${width}" height="${height}" fill="url(#onyxBg)"/><rect width="${width}" height="${height}" fill="url(#onyxSpot)"/>`}
+    ${parts.join("\n")}
+  </svg>`;
   return sharp7(Buffer.from(svg, "utf8")).png().toBuffer();
 }
 async function renderLowerThirdPng(width, height, spec) {
@@ -1021,7 +1087,15 @@ async function composeVideo(options) {
     const prepared = [];
     if (options.intro) {
       const introDur = Math.max(0.5, options.intro.durationSec ?? 2.2);
-      const introPng = await renderTitleCardPng(width, height, options.intro);
+      let introBg = null;
+      if (options.intro.backdrop !== "dark_studio" && options.intro.backdrop !== "gradient_slate") {
+        if (options.intro.backgroundImage) {
+          introBg = await fsp2.readFile(path2.resolve(options.intro.backgroundImage)).catch(() => null);
+        } else {
+          introBg = await extractClipFrame(ffmpeg, path2.resolve(options.segments[0].inputPath), path2.join(tmpDir, "intro_bg.png"), false);
+        }
+      }
+      const introPng = await renderTitleCardPng(width, height, options.intro, introBg);
       const introPath = path2.join(tmpDir, "intro.png");
       await fsp2.writeFile(introPath, introPng);
       prepared.push({
@@ -1064,7 +1138,15 @@ async function composeVideo(options) {
     }
     if (options.outro) {
       const outroDur = Math.max(0.5, options.outro.durationSec ?? 2.4);
-      const outroPng = await renderTitleCardPng(width, height, options.outro);
+      let outroBg = null;
+      if (options.outro.backdrop !== "dark_studio" && options.outro.backdrop !== "gradient_slate") {
+        if (options.outro.backgroundImage) {
+          outroBg = await fsp2.readFile(path2.resolve(options.outro.backgroundImage)).catch(() => null);
+        } else {
+          outroBg = await extractClipFrame(ffmpeg, path2.resolve(options.segments[options.segments.length - 1].inputPath), path2.join(tmpDir, "outro_bg.png"), true);
+        }
+      }
+      const outroPng = await renderTitleCardPng(width, height, options.outro, outroBg);
       const outroPath = path2.join(tmpDir, "outro.png");
       await fsp2.writeFile(outroPath, outroPng);
       prepared.push({
@@ -3489,8 +3571,11 @@ var TitleCardSchema = z3.object({
   title: z3.string().min(1),
   subtitle: z3.string().optional(),
   badge: z3.string().optional(),
+  metaLeft: z3.string().optional(),
+  metaRight: z3.string().optional(),
   durationSec: z3.number().min(0.5).max(15).optional(),
-  backdrop: z3.enum(["gradient_slate", "dark_studio"]).optional()
+  backdrop: z3.enum(["blurred_world", "gradient_slate", "dark_studio"]).optional(),
+  backgroundImage: z3.string().optional()
 });
 var INTERACTIVE_ACTION_SCHEMAS = [
   z3.object({ type: z3.literal("command"), command: z3.string().min(1) }),
@@ -5234,15 +5319,21 @@ function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
       title: z5.string().min(1),
       subtitle: z5.string().optional(),
       badge: z5.string().optional(),
+      metaLeft: z5.string().optional(),
+      metaRight: z5.string().optional(),
       durationSec: z5.number().min(0.5).max(15).optional(),
-      backdrop: z5.enum(["gradient_slate", "dark_studio"]).optional()
+      backdrop: z5.enum(["blurred_world", "gradient_slate", "dark_studio"]).optional(),
+      backgroundImage: z5.string().optional()
     }).optional(),
     outro: z5.object({
       title: z5.string().min(1),
       subtitle: z5.string().optional(),
       badge: z5.string().optional(),
+      metaLeft: z5.string().optional(),
+      metaRight: z5.string().optional(),
       durationSec: z5.number().min(0.5).max(15).optional(),
-      backdrop: z5.enum(["gradient_slate", "dark_studio"]).optional()
+      backdrop: z5.enum(["blurred_world", "gradient_slate", "dark_studio"]).optional(),
+      backgroundImage: z5.string().optional()
     }).optional(),
     audioPath: z5.string().optional(),
     audioVolume: z5.number().min(0).max(2).optional(),

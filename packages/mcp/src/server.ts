@@ -472,8 +472,11 @@ export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) 
           title: z.string().min(1),
           subtitle: z.string().optional(),
           badge: z.string().optional(),
+          metaLeft: z.string().optional(),
+          metaRight: z.string().optional(),
           durationSec: z.number().min(0.5).max(15).optional(),
-          backdrop: z.enum(["gradient_slate", "dark_studio"]).optional(),
+          backdrop: z.enum(["blurred_world", "gradient_slate", "dark_studio"]).optional(),
+          backgroundImage: z.string().optional(),
         })
         .optional(),
       outro: z
@@ -481,8 +484,11 @@ export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) 
           title: z.string().min(1),
           subtitle: z.string().optional(),
           badge: z.string().optional(),
+          metaLeft: z.string().optional(),
+          metaRight: z.string().optional(),
           durationSec: z.number().min(0.5).max(15).optional(),
-          backdrop: z.enum(["gradient_slate", "dark_studio"]).optional(),
+          backdrop: z.enum(["blurred_world", "gradient_slate", "dark_studio"]).optional(),
+          backgroundImage: z.string().optional(),
         })
         .optional(),
       audioPath: z.string().optional(),

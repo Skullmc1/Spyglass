@@ -83,8 +83,11 @@ const TitleCardSchema = z.object({
   title: z.string().min(1),
   subtitle: z.string().optional(),
   badge: z.string().optional(),
+  metaLeft: z.string().optional(),
+  metaRight: z.string().optional(),
   durationSec: z.number().min(0.5).max(15).optional(),
-  backdrop: z.enum(["gradient_slate", "dark_studio"]).optional(),
+  backdrop: z.enum(["blurred_world", "gradient_slate", "dark_studio"]).optional(),
+  backgroundImage: z.string().optional(),
 });
 
 const INTERACTIVE_ACTION_SCHEMAS = [
