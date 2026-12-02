@@ -7,6 +7,7 @@ import { ClientState } from "@spyglass/protocol";
 import {
   clampBox,
   composeContactSheet,
+  composeVideo,
   computeCameraPath,
   computeFramedPose,
   computeOrbitPath,
@@ -192,9 +193,9 @@ describe("@spyglass/imaging", () => {
   it("computes smooth Catmull-Rom keyframe camera paths with FOV blending and yaw unwrapping", () => {
     const pathPoses = computeCameraPath({
       keyframes: [
-        { x: -4, y: 66, z: 0, fov: 55 },
-        { x: 0, y: 68, z: -4, fov: 46 },
-        { x: 4, y: 66, z: 0, fov: 42 },
+        { x: -4, y: 66, z: 0, fov: 55, roll: -12 },
+        { x: 0, y: 68, z: -4, fov: 46, roll: 0 },
+        { x: 4, y: 66, z: 0, fov: 42, roll: 12 },
       ],
       lookAt: { x: 0, y: 65, z: 2 },
       frames: 15,
@@ -204,8 +205,10 @@ describe("@spyglass/imaging", () => {
     expect(pathPoses).toHaveLength(15);
     expect(pathPoses[0]!.x).toBeCloseTo(-4, 3);
     expect(pathPoses[0]!.fov).toBeCloseTo(55, 2);
+    expect(pathPoses[0]!.roll).toBeCloseTo(-12, 2);
     expect(pathPoses[14]!.x).toBeCloseTo(4, 3);
     expect(pathPoses[14]!.fov).toBeCloseTo(42, 2);
+    expect(pathPoses[14]!.roll).toBeCloseTo(12, 2);
 
     // Explicit yaw unwrapping across the 180 / -180 seam should take the short +20 deg arc
     const yawPoses = computeCameraPath({
@@ -275,6 +278,41 @@ describe("@spyglass/imaging", () => {
       });
       expect(out.frameCount).toBe(3);
       expect(out.sizeBytes).toBeGreaterThan(100);
+    } finally {
+      await fsp.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("composes a multi-scene MP4 trailer with intro/outro cards, lower thirds, and crossfade", async () => {
+    const ffmpeg = await findFfmpeg();
+    if (!ffmpeg) return;
+    const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "spyglass-compose-test-"));
+    try {
+      const blue = await solidPng(320, 180, 30, 80, 180);
+      const gold = await solidPng(320, 180, 220, 150, 40);
+      const clipA = path.join(tmpDir, "clipA.mp4");
+      const clipB = path.join(tmpDir, "clipB.mp4");
+      await encodeAnimation(Array(15).fill(blue), { format: "mp4", fps: 15, outputPath: clipA });
+      await encodeAnimation(Array(15).fill(gold), { format: "mp4", fps: 15, outputPath: clipB });
+
+      const trailerPath = path.join(tmpDir, "trailer.mp4");
+      const composed = await composeVideo({
+        segments: [
+          { inputPath: clipA, title: "Shot One", subtitle: "Cinematic Flythrough", badge: "60 FPS" },
+          { inputPath: clipB, title: "Shot Two", speed: 1.0, transition: "fade" },
+        ],
+        intro: { title: "Spyglass Cinema", subtitle: "Automated Trailer", durationSec: 1.0 },
+        outro: { title: "Download Now", durationSec: 1.0 },
+        outputPath: trailerPath,
+        format: "mp4",
+        width: 320,
+        height: 180,
+        fps: 15,
+        transitionDurationSec: 0.3,
+      });
+      expect(composed.segmentCount).toBe(2);
+      expect(composed.durationSec).toBeGreaterThan(2.5);
+      expect(composed.sizeBytes).toBeGreaterThan(1000);
     } finally {
       await fsp.rm(tmpDir, { recursive: true, force: true });
     }

@@ -11,6 +11,7 @@
     "GuiMixin",
     "HudMixin",
     "InputConstantsMixin",
+    "MinecraftMixin",
     "MouseHandlerMixin"
   ],
   "injectors": {

@@ -42,6 +42,8 @@ export const ShotfileSchema = z
     mods: z.array(z.string()).default([]),
     worldName: z.string().min(1).default("spyglass_test"),
     worldType: z.enum(["flat", "normal"]).default("flat"),
+    width: z.number().int().min(320).max(3840).optional(),
+    height: z.number().int().min(240).max(2160).optional(),
     outputDir: z.string().default(".spyglass/output"),
     baselinesDir: z.string().default(".spyglass/baselines"),
     resetWorld: z.boolean().default(false),
@@ -153,6 +155,8 @@ export async function runShotfile(
         resetWorld: config.resetWorld,
         worldName: config.worldName,
         worldType: config.worldType,
+        width: config.width,
+        height: config.height,
         instanceName: config.profile === "showcase" || shaderPack ? "showcase-shotfile" : "shotfile",
       });
     } else if (options?.redeploy) {

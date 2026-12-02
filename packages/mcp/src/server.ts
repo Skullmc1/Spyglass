@@ -3,14 +3,14 @@ import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { diffImages, renderComparisonCard } from "@spyglass/imaging";
+import { composeVideo, diffImages, renderComparisonCard } from "@spyglass/imaging";
 import { RunActionSchema, SpyglassSessionManager } from "./session.js";
 import { runShotfile } from "./shotfile.js";
 
 export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
   const server = new McpServer({
     name: "spyglass",
-    version: "0.2.0",
+    version: "0.4.0",
   });
 
   server.tool(
@@ -40,6 +40,8 @@ export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) 
       resetWorld: z.boolean().optional().describe("Reset the test world before starting"),
       worldName: z.string().optional().describe("Singleplayer world folder name (when loader='fabric' or 'neoforge')"),
       worldType: z.enum(["flat", "normal"]).optional().describe("Singleplayer world generator ('flat' default or 'normal')"),
+      width: z.number().int().min(320).max(3840).optional().describe("Client window width in pixels (default 1280; e.g. 1920 for 1080p trailers)"),
+      height: z.number().int().min(240).max(2160).optional().describe("Client window height in pixels (default 720; e.g. 1080 for 1080p trailers)"),
       opPlayer: z.boolean().optional().describe("Whether to op the SpyglassCam test player on Paper (default true)"),
     },
     async (args) => {
@@ -75,6 +77,8 @@ export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) 
               resetWorld: args.resetWorld,
               worldName: args.worldName,
               worldType: args.worldType,
+              width: args.width,
+              height: args.height,
               opPlayer: args.opPlayer,
             });
             return {
@@ -423,6 +427,87 @@ export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) 
               ),
             },
           ],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }],
+        };
+      }
+    },
+  );
+
+  server.tool(
+    "spyglass_compose",
+    "Stitch multiple Spyglass video clips (MP4/WebP/GIF) into a single polished trailer with crossfades, intro/outro title cards, per-shot lower-third captions, speed ramps, and optional background music.",
+    {
+      segments: z
+        .array(
+          z.object({
+            inputPath: z.string().min(1),
+            title: z.string().optional(),
+            subtitle: z.string().optional(),
+            badge: z.string().optional(),
+            speed: z.number().min(0.1).max(8).optional(),
+            trimStartSec: z.number().min(0).optional(),
+            trimEndSec: z.number().min(0).optional(),
+            transition: z
+              .enum(["fade", "fadeblack", "dissolve", "wipeleft", "wiperight", "slideleft", "smoothleft", "circleopen", "cut"])
+              .optional(),
+            transitionDurationSec: z.number().min(0.1).max(2.5).optional(),
+          }),
+        )
+        .min(1),
+      outputPath: z.string().min(1),
+      format: z.enum(["mp4", "webp", "gif"]).optional(),
+      width: z.number().int().min(160).max(3840).optional(),
+      height: z.number().int().min(120).max(2160).optional(),
+      fps: z.number().int().min(2).max(60).optional(),
+      transition: z
+        .enum(["fade", "fadeblack", "dissolve", "wipeleft", "wiperight", "slideleft", "smoothleft", "circleopen", "cut"])
+        .optional(),
+      transitionDurationSec: z.number().min(0.1).max(2.5).optional(),
+      intro: z
+        .object({
+          title: z.string().min(1),
+          subtitle: z.string().optional(),
+          badge: z.string().optional(),
+          durationSec: z.number().min(0.5).max(15).optional(),
+          backdrop: z.enum(["gradient_slate", "dark_studio"]).optional(),
+        })
+        .optional(),
+      outro: z
+        .object({
+          title: z.string().min(1),
+          subtitle: z.string().optional(),
+          badge: z.string().optional(),
+          durationSec: z.number().min(0.5).max(15).optional(),
+          backdrop: z.enum(["gradient_slate", "dark_studio"]).optional(),
+        })
+        .optional(),
+      audioPath: z.string().optional(),
+      audioVolume: z.number().min(0).max(2).optional(),
+      audioFadeSec: z.number().min(0.1).max(10).optional(),
+    },
+    async (args) => {
+      try {
+        const res = await composeVideo({
+          segments: args.segments,
+          outputPath: args.outputPath,
+          format: args.format,
+          width: args.width,
+          height: args.height,
+          fps: args.fps,
+          transition: args.transition,
+          transitionDurationSec: args.transitionDurationSec,
+          intro: args.intro,
+          outro: args.outro,
+          audioPath: args.audioPath,
+          audioVolume: args.audioVolume,
+          audioFadeSec: args.audioFadeSec,
+        });
+        return {
+          content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
         };
       } catch (err) {
         return {

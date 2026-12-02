@@ -92,6 +92,7 @@ Manage the local Paper 26.3 + warm Fabric Lens session, OR a singleplayer Fabric
 - `resetWorld`: boolean (recommended `true` for deterministic visual regression tests)
 - `worldName`: singleplayer world folder name (`"spyglass_test"` default)
 - `worldType`: `"flat"` (default classic superflat at Y=-60) or `"normal"`
+- `width`, `height`: optional client window resolution in pixels (default `1280×720`; e.g. `1920×1080` for Full HD trailers)
 - `opPlayer`: boolean (Paper only, default `true`; set `false` to test non-OP permissions)
 
 #### `spyglass_run`
@@ -116,14 +117,15 @@ Supported `actions` entries:
 | `type_text` | `text: string, widgetIndex?, widgetLabel?, clearFirst?, submit?` | Type into a focused or matching `EditBox` (search bars, config fields) |
 | `press_key` | `key: string, shift?, ctrl?, alt?` | Dispatch a keyboard press/release (`"escape"`, `"enter"`, `"e"`, `"f3"`, mod keybinds) |
 | `clear_chat` | — | Clear client chat history (call after setup commands for clean screenshots!) |
-| `camera` | `x, y, z, yaw, pitch, fov?, hideHand?` | Set detached freecam to an exact pose |
+| `camera` | `x, y, z, yaw, pitch, roll?, fov?, hideHand?` | Set detached freecam to an exact pose (supports Dutch tilt / banking `roll`) |
 | `frame_box` | `min: {x,y,z}`, `max: {x,y,z}`, `angle?, fov?, padding?` | Auto-frame a 3D bounding box (`front_iso`, `back_iso`, `three_quarter`, `eye_level`, `top`) |
 | `frame_display` | `contains?, angle?, fov?, padding?, boxRadius?` | Auto-frame the nearest matching `Display` / `ArmorStand` hologram |
 | `reset_camera` | — | Return camera to normal first-person player view |
 | `build_studio` | `preset?: "pedestal"\|"plaza"\|"dark_void"`, `center?: {x,y,z}` | Build an instant scenic showcase stage via server blocks |
-| `record_orbit` | `name, center?, targetDisplay?, radius?, heightOffset?, startAngleDeg?, sweepDeg?, frames?, fps?, fov?, hideHud?, format: "webp"\|"gif"\|"mp4", maxWidth?` | Capture an orbital freecam animation via `ffmpeg` |
-| `record_path` | `name, keyframes: [{x,y,z,lookAt?,yaw?,pitch?,fov?}], lookAt?, targetDisplay?, frames?, fps?, fov?, easing?, interpolation?, closed?, timeSweep?: {startTick, endTick}, hideHud?, format, maxWidth?` | Capture a smooth Catmull-Rom/linear keyframe camera flythrough (with optional sunrise-to-sunset `timeSweep`) |
-| `record_clip` | `name, actions: [...], fps?, format?, maxWidth?, hideHud?, hideHand?, region?: "full"\|"gui", leadInFrames?, framesPerStep?, holdEndFrames?` | Record a live interactive action sequence (GUI flows, clicks, hovers, particles) into WebP/GIF/MP4 |
+| `record_orbit` | `name, center?, targetDisplay?, radius?, heightOffset?, startAngleDeg?, sweepDeg?, roll?, frames?, fps?, fov?, lockSimulation?, simulationSpeed?, hideHud?, format: "webp"\|"gif"\|"mp4", maxWidth?` | Capture an orbital freecam animation directly via Lens raw RGBA `ffmpeg` pipe (up to 60fps / 4K) |
+| `record_path` | `name, keyframes: [{x,y,z,lookAt?,yaw?,pitch?,roll?,fov?}], lookAt?, targetDisplay?, frames?, fps?, fov?, easing?, interpolation?, closed?, timeSweep?: {startTick, endTick}, lockSimulation?, simulationSpeed?, hideHud?, format, maxWidth?` | Capture a smooth 60 FPS Catmull-Rom/linear keyframe flythrough with banking roll, sunrise-to-sunset `timeSweep`, and optional deterministic slow-mo |
+| `record_clip` | `name, actions: [...], mode?: "realtime"\|"step", fps?, format?, maxWidth?, hideHud?, hideHand?, region?: "full"\|"gui", leadInFrames?, framesPerStep?, holdEndFrames?` | Record a live real-time 30–60 FPS action stream (`mode: "realtime"`) or step-frame GUI clip into MP4/WebP/GIF |
+| `compose_video` | `name, segments: [{clip, title?, subtitle?, badge?, speed?, trimStartSec?, trimEndSec?, transition?}], intro?, outro?, audioPath?, audioVolume?, width?, height?, fps?, transition?, format?` | Stitch multiple clips into a polished multi-scene trailer with `xfade` crossfades, title cards, lower-third captions, speed ramps & optional soundtrack |
 | `compare_card` | `name, left, right, mode?: "split"\|"side_by_side", splitRatio?, leftLabel?, rightLabel?, title?, subtitle?, backdrop?, maxWidth?` | Render a split-screen or side-by-side comparison showcase card from two captures or PNG file paths |
 | `capture` | `name, region?, padding?, hideHud?, hideHand?, hoverSlots?, hoverShift?, overlay?: "none"\|"slot_indices", checkMissingTextures?, showcaseCard?` | Capture a PNG (`full`, `gui`, `chat`, `scoreboard`, `hotbar`, `title`, `actionbar`), optional `slot_indices` overlay, optional `hoverSlots` contact sheet (with optional `hoverShift: true`), and/or optional `showcaseCard` |
 
@@ -135,6 +137,9 @@ Compares `baselinePath` vs `actualPath`, returning `passed`, `diffPercent`, `sim
 
 #### `spyglass_compare`
 Renders a publication-ready `split` or `side_by_side` comparison card from any two PNG files (`leftPath`, `rightPath`, `outputPath`, `leftLabel`, `rightLabel`, `title`, `subtitle`).
+
+#### `spyglass_compose`
+Stitches multiple MP4/WebP/GIF clips into a single polished trailer with `xfade` crossfades, intro/outro title cards, per-shot lower-third captions, speed ramps, and optional background music.
 
 #### `spyglass_run_shotfile`
 Executes a declarative `spyglass.yaml` file (reusing the active warm session if running).

@@ -7,17 +7,23 @@ public final class LensCamera {
     private static volatile double z = 0.0;
     private static volatile float yaw = 0.0f;
     private static volatile float pitch = 0.0f;
+    private static volatile float roll = 0.0f;
     private static volatile Float fovOverride = null;
     private static volatile boolean hideHand = false;
 
     private LensCamera() {}
 
     public static void set(double cx, double cy, double cz, float cyaw, float cpitch, Float fov, boolean hide) {
+        set(cx, cy, cz, cyaw, cpitch, 0.0f, fov, hide);
+    }
+
+    public static void set(double cx, double cy, double cz, float cyaw, float cpitch, float croll, Float fov, boolean hide) {
         x = cx;
         y = cy;
         z = cz;
         yaw = cyaw;
         pitch = cpitch;
+        roll = croll;
         fovOverride = fov;
         hideHand = hide;
         active = true;
@@ -29,6 +35,7 @@ public final class LensCamera {
 
     public static void reset() {
         active = false;
+        roll = 0.0f;
         fovOverride = null;
         hideHand = false;
     }
@@ -55,6 +62,10 @@ public final class LensCamera {
 
     public static float getPitch() {
         return pitch;
+    }
+
+    public static float getRoll() {
+        return roll;
     }
 
     public static boolean hasFovOverride() {

@@ -96,6 +96,8 @@ public final class LensRpcRouter {
     private volatile CompletableFuture<JsonElement> pendingSingleplayer;
     private volatile String pendingWorldName;
     private volatile Runnable deferredSingleplayerStart;
+    private volatile ActivePathJob activePathJob;
+    private volatile ActiveVideoStream activeVideoStream;
 
     public void setEventSink(BiConsumer<String, JsonObject> sink) {
         this.eventSink = sink;
@@ -112,6 +114,9 @@ public final class LensRpcRouter {
             case "send_command" -> runOnClient(client -> handleSendCommand(client, params));
             case "wait_ready" -> handleWaitReady(params);
             case "capture" -> handleCapture(params);
+            case "render_path" -> handleRenderPath(params);
+            case "start_video" -> handleStartVideo(params);
+            case "stop_video" -> handleStopVideo();
             case "click_slot" -> runOnClient(client -> handleClickSlot(client, params));
             case "hover_slot" -> runOnClient(client -> handleHoverSlot(client, params));
             case "clear_hover" -> runOnClient(client -> handleClearHover());
@@ -535,12 +540,15 @@ public final class LensRpcRouter {
         double z = params.get("z").getAsDouble();
         float yaw = params.get("yaw").getAsFloat();
         float pitch = params.get("pitch").getAsFloat();
+        float roll = params.has("roll") && !params.get("roll").isJsonNull()
+                ? params.get("roll").getAsFloat()
+                : 0.0f;
         Float fov = params.has("fov") && !params.get("fov").isJsonNull()
                 ? params.get("fov").getAsFloat()
                 : null;
         boolean hideHand = !params.has("hideHand") || params.get("hideHand").getAsBoolean();
 
-        LensCamera.set(x, y, z, yaw, pitch, fov, hideHand);
+        LensCamera.set(x, y, z, yaw, pitch, roll, fov, hideHand);
 
         JsonObject res = new JsonObject();
         res.addProperty("active", true);
@@ -549,6 +557,7 @@ public final class LensRpcRouter {
         res.addProperty("z", z);
         res.addProperty("yaw", yaw);
         res.addProperty("pitch", pitch);
+        res.addProperty("roll", roll);
         if (fov != null) res.addProperty("fov", fov); else res.add("fov", JsonNull.INSTANCE);
         return res;
     }
@@ -1266,6 +1275,510 @@ public final class LensRpcRouter {
             this.restoreHud = restoreHud;
             this.restoreHand = restoreHand;
             this.remainingTicks = remainingTicks;
+        }
+    }
+
+    // ---- Direct-to-ffmpeg Cinema Recording (render_path + start_video / stop_video) ----
+
+    @FunctionalInterface
+    private interface PixelCallback {
+        void accept(int[] abgr, int width, int height, Throwable error);
+    }
+
+    private boolean isHudHidden(Minecraft client) {
+        return client.options.hideGui;
+    }
+
+    private void setHudHidden(Minecraft client, boolean hidden) {
+        client.options.hideGui = hidden;
+    }
+
+    private void grabPixelsAsync(Minecraft client, PixelCallback cb) {
+        Screenshot.takeScreenshot(client.getMainRenderTarget(), nativeImage -> {
+            try (NativeImage img = nativeImage) {
+                cb.accept(img.getPixelsABGR(), img.getWidth(), img.getHeight(), null);
+            } catch (Throwable t) {
+                cb.accept(null, 0, 0, t);
+            }
+        });
+    }
+
+    private void runQuietCommand(Minecraft client, String cmd) {
+        if (client.hasSingleplayerServer() && client.getSingleplayerServer() != null) {
+            IntegratedServer server = client.getSingleplayerServer();
+            server.execute(() -> server.getCommands().performPrefixedCommand(
+                    server.createCommandSourceStack().withSuppressedOutput(),
+                    cmd
+            ));
+        } else if (client.getConnection() != null) {
+            client.getConnection().sendCommand(cmd);
+        }
+    }
+
+    public void onRenderFrame(Minecraft client) {
+        ActivePathJob job = this.activePathJob;
+        if (job != null) {
+            stepPathJob(client, job);
+            return;
+        }
+
+        ActiveVideoStream stream = this.activeVideoStream;
+        if (stream != null) {
+            stepVideoStream(client, stream);
+        }
+    }
+
+    private CompletableFuture<JsonElement> handleRenderPath(JsonObject params) {
+        if (this.activePathJob != null || this.activeVideoStream != null) {
+            return CompletableFuture.failedFuture(new LensWebSocketServer.LensRpcException(
+                    "RECORDING_IN_PROGRESS",
+                    "A video recording or path render is already running"
+            ));
+        }
+        String outputPath = params.get("outputPath").getAsString();
+        String format = params.has("format") && !params.get("format").isJsonNull()
+                ? params.get("format").getAsString()
+                : "mp4";
+        int fps = params.has("fps") && !params.get("fps").isJsonNull() ? params.get("fps").getAsInt() : 30;
+        Integer maxWidth = params.has("maxWidth") && !params.get("maxWidth").isJsonNull()
+                ? params.get("maxWidth").getAsInt()
+                : null;
+        boolean hideHud = !params.has("hideHud") || params.get("hideHud").getAsBoolean();
+        boolean hideHand = !params.has("hideHand") || params.get("hideHand").getAsBoolean();
+        int settleFrames = params.has("settleFrames") && !params.get("settleFrames").isJsonNull()
+                ? Math.max(1, params.get("settleFrames").getAsInt())
+                : 1;
+        boolean lockSimulation = params.has("lockSimulation") && params.get("lockSimulation").getAsBoolean();
+        float simulationSpeed = params.has("simulationSpeed") && !params.get("simulationSpeed").isJsonNull()
+                ? Math.max(0.05f, Math.min(10.0f, params.get("simulationSpeed").getAsFloat()))
+                : 1.0f;
+        String ffmpegPath = params.has("ffmpegPath") && !params.get("ffmpegPath").isJsonNull()
+                ? params.get("ffmpegPath").getAsString()
+                : null;
+
+        JsonArray rawPoses = params.getAsJsonArray("poses");
+        if (rawPoses == null || rawPoses.isEmpty()) {
+            return CompletableFuture.failedFuture(new LensWebSocketServer.LensRpcException(
+                    "BAD_REQUEST",
+                    "render_path requires a non-empty poses array"
+            ));
+        }
+
+        List<PathPose> poses = new ArrayList<>(rawPoses.size());
+        for (JsonElement el : rawPoses) {
+            JsonObject o = el.getAsJsonObject();
+            poses.add(new PathPose(
+                    o.get("x").getAsDouble(),
+                    o.get("y").getAsDouble(),
+                    o.get("z").getAsDouble(),
+                    o.get("yaw").getAsFloat(),
+                    o.get("pitch").getAsFloat(),
+                    o.has("roll") && !o.get("roll").isJsonNull() ? o.get("roll").getAsFloat() : 0.0f,
+                    o.has("fov") && !o.get("fov").isJsonNull() ? o.get("fov").getAsFloat() : 48.0f,
+                    o.has("timeTick") && !o.get("timeTick").isJsonNull() ? o.get("timeTick").getAsLong() : null
+            ));
+        }
+
+        CompletableFuture<JsonElement> future = new CompletableFuture<>();
+        ActivePathJob job = new ActivePathJob(
+                future,
+                Path.of(outputPath),
+                format,
+                fps,
+                maxWidth,
+                hideHud,
+                hideHand,
+                settleFrames,
+                lockSimulation,
+                simulationSpeed,
+                ffmpegPath,
+                poses
+        );
+        Minecraft.getInstance().execute(() -> this.activePathJob = job);
+        return future;
+    }
+
+    private void applyPathPose(Minecraft client, ActivePathJob job, int idx) {
+        PathPose p = job.poses.get(idx);
+        LensCamera.set(p.x, p.y, p.z, p.yaw, p.pitch, p.roll, p.fov, job.hideHand);
+        if (p.timeTick != null) {
+            runQuietCommand(client, "time set " + p.timeTick);
+        }
+        if (job.lockSimulation && idx > 0) {
+            job.tickAccumulator += (20.0f * job.simulationSpeed) / Math.max(1, job.fps);
+            if (job.tickAccumulator >= 1.0f) {
+                int steps = (int) Math.floor(job.tickAccumulator);
+                job.tickAccumulator -= steps;
+                runQuietCommand(client, "tick step " + steps);
+            }
+        }
+    }
+
+    private void stepPathJob(Minecraft client, ActivePathJob job) {
+        if (job.captureInFlight || job.finished) {
+            return;
+        }
+        try {
+            if (!job.initialized) {
+                job.prevHudHidden = isHudHidden(client);
+                if (job.hideHud) {
+                    setHudHidden(client, true);
+                }
+                if (job.lockSimulation) {
+                    runQuietCommand(client, "tick freeze");
+                }
+                applyPathPose(client, job, 0);
+                job.waitFrames = Math.max(2, job.settleFrames);
+                job.initialized = true;
+                return;
+            }
+            if (job.waitFrames > 0) {
+                job.waitFrames--;
+                if (job.waitFrames > 0) {
+                    return;
+                }
+            }
+
+            job.captureInFlight = true;
+            grabPixelsAsync(client, (abgr, w, h, err) -> {
+                if (err != null) {
+                    failPathJob(client, job, err);
+                    return;
+                }
+                try {
+                    if (job.recorder == null) {
+                        job.recorder = new LensVideoRecorder(
+                                job.outputPath,
+                                job.format,
+                                w,
+                                h,
+                                job.fps,
+                                job.maxWidth,
+                                job.ffmpegPath
+                        );
+                    }
+                    job.recorder.submitAbgrPixels(abgr, w, h);
+                    job.currentIndex++;
+
+                    if (job.currentIndex < job.poses.size()) {
+                        client.execute(() -> {
+                            applyPathPose(client, job, job.currentIndex);
+                            job.waitFrames = job.settleFrames;
+                            job.captureInFlight = false;
+                        });
+                    } else {
+                        job.finished = true;
+                        this.activePathJob = null;
+                        client.execute(() -> {
+                            if (job.hideHud && !job.prevHudHidden) {
+                                setHudHidden(client, false);
+                            }
+                            if (job.lockSimulation) {
+                                runQuietCommand(client, "tick unfreeze");
+                            }
+                        });
+                        LensVideoRecorder rec = job.recorder;
+                        CompletableFuture.runAsync(() -> {
+                            try {
+                                LensVideoRecorder.FinishStats stats = rec.finish();
+                                job.future.complete(videoStatsToJson(stats));
+                            } catch (Throwable t) {
+                                job.future.completeExceptionally(t);
+                            }
+                        });
+                    }
+                } catch (Throwable t) {
+                    failPathJob(client, job, t);
+                }
+            });
+        } catch (Throwable t) {
+            failPathJob(client, job, t);
+        }
+    }
+
+    private void failPathJob(Minecraft client, ActivePathJob job, Throwable err) {
+        if (job.finished) return;
+        job.finished = true;
+        this.activePathJob = null;
+        if (job.recorder != null) {
+            job.recorder.abort();
+        }
+        client.execute(() -> {
+            if (job.hideHud && !job.prevHudHidden) {
+                setHudHidden(client, false);
+            }
+            if (job.lockSimulation) {
+                runQuietCommand(client, "tick unfreeze");
+            }
+        });
+        job.future.completeExceptionally(err);
+    }
+
+    private CompletableFuture<JsonElement> handleStartVideo(JsonObject params) {
+        if (this.activePathJob != null || this.activeVideoStream != null) {
+            return CompletableFuture.failedFuture(new LensWebSocketServer.LensRpcException(
+                    "RECORDING_IN_PROGRESS",
+                    "A video recording or path render is already running"
+            ));
+        }
+        String outputPath = params.get("outputPath").getAsString();
+        String format = params.has("format") && !params.get("format").isJsonNull()
+                ? params.get("format").getAsString()
+                : "mp4";
+        int fps = params.has("fps") && !params.get("fps").isJsonNull()
+                ? Math.max(1, Math.min(60, params.get("fps").getAsInt()))
+                : 30;
+        Integer maxWidth = params.has("maxWidth") && !params.get("maxWidth").isJsonNull()
+                ? params.get("maxWidth").getAsInt()
+                : null;
+        boolean hideHud = params.has("hideHud") && params.get("hideHud").getAsBoolean();
+        boolean hideHand = params.has("hideHand") && params.get("hideHand").getAsBoolean();
+        String ffmpegPath = params.has("ffmpegPath") && !params.get("ffmpegPath").isJsonNull()
+                ? params.get("ffmpegPath").getAsString()
+                : null;
+
+        return runOnClient(client -> {
+            boolean prevHud = isHudHidden(client);
+            boolean prevHand = LensCamera.isHideHand() && !LensCamera.isActive();
+            if (hideHud) setHudHidden(client, true);
+            if (hideHand && !LensCamera.isActive()) LensCamera.setHideHand(true);
+
+            this.activeVideoStream = new ActiveVideoStream(
+                    Path.of(outputPath),
+                    format,
+                    fps,
+                    maxWidth,
+                    hideHud,
+                    hideHand,
+                    prevHud,
+                    prevHand,
+                    ffmpegPath
+            );
+            JsonObject res = new JsonObject();
+            res.addProperty("recording", true);
+            res.addProperty("outputPath", Path.of(outputPath).toAbsolutePath().normalize().toString());
+            res.addProperty("fps", fps);
+            return res;
+        });
+    }
+
+    private void stepVideoStream(Minecraft client, ActiveVideoStream stream) {
+        if (stream.stopping || stream.captureInFlight) {
+            return;
+        }
+        long nowNs = System.nanoTime();
+        if (stream.nextCaptureNs != 0 && nowNs < stream.nextCaptureNs) {
+            return;
+        }
+        stream.nextCaptureNs = (stream.nextCaptureNs == 0)
+                ? nowNs + stream.intervalNs
+                : Math.max(nowNs, stream.nextCaptureNs + stream.intervalNs);
+        stream.captureInFlight = true;
+
+        grabPixelsAsync(client, (abgr, w, h, err) -> {
+            try {
+                if (err != null) {
+                    stream.streamError = err;
+                    return;
+                }
+                if (stream.recorder == null) {
+                    stream.recorder = new LensVideoRecorder(
+                            stream.outputPath,
+                            stream.format,
+                            w,
+                            h,
+                            stream.fps,
+                            stream.maxWidth,
+                            stream.ffmpegPath
+                    );
+                }
+                stream.recorder.submitAbgrPixels(abgr, w, h);
+            } catch (Throwable t) {
+                stream.streamError = t;
+            } finally {
+                stream.captureInFlight = false;
+                if (stream.stopFuture != null) {
+                    finalizeVideoStream(client, stream);
+                }
+            }
+        });
+    }
+
+    private CompletableFuture<JsonElement> handleStopVideo() {
+        ActiveVideoStream stream = this.activeVideoStream;
+        if (stream == null) {
+            return CompletableFuture.failedFuture(new LensWebSocketServer.LensRpcException(
+                    "NO_ACTIVE_RECORDING",
+                    "No active video recording stream"
+            ));
+        }
+        CompletableFuture<JsonElement> future = new CompletableFuture<>();
+        Minecraft client = Minecraft.getInstance();
+        client.execute(() -> {
+            stream.stopping = true;
+            stream.stopFuture = future;
+            if (!stream.captureInFlight) {
+                finalizeVideoStream(client, stream);
+            }
+        });
+        return future;
+    }
+
+    private void finalizeVideoStream(Minecraft client, ActiveVideoStream stream) {
+        if (stream.finalized) return;
+        stream.finalized = true;
+        this.activeVideoStream = null;
+
+        client.execute(() -> {
+            if (stream.hideHud && !stream.prevHudHidden) {
+                setHudHidden(client, false);
+            }
+            if (stream.hideHand && !stream.prevHandHidden && !LensCamera.isActive()) {
+                LensCamera.setHideHand(false);
+            }
+        });
+
+        CompletableFuture<JsonElement> future = stream.stopFuture;
+        if (stream.streamError != null) {
+            if (stream.recorder != null) stream.recorder.abort();
+            if (future != null) future.completeExceptionally(stream.streamError);
+            return;
+        }
+        if (stream.recorder == null) {
+            if (future != null) {
+                future.completeExceptionally(new LensWebSocketServer.LensRpcException(
+                        "NO_FRAMES_CAPTURED",
+                        "stop_video called before any frame was captured"
+                ));
+            }
+            return;
+        }
+        LensVideoRecorder rec = stream.recorder;
+        CompletableFuture.runAsync(() -> {
+            try {
+                LensVideoRecorder.FinishStats stats = rec.finish();
+                if (future != null) future.complete(videoStatsToJson(stats));
+            } catch (Throwable t) {
+                if (future != null) future.completeExceptionally(t);
+            }
+        });
+    }
+
+    private static JsonObject videoStatsToJson(LensVideoRecorder.FinishStats stats) {
+        JsonObject res = new JsonObject();
+        res.addProperty("outputPath", stats.outputPath());
+        res.addProperty("format", stats.format());
+        res.addProperty("frameCount", stats.frameCount());
+        res.addProperty("fps", stats.fps());
+        res.addProperty("width", stats.width());
+        res.addProperty("height", stats.height());
+        res.addProperty("sizeBytes", stats.sizeBytes());
+        res.addProperty("elapsedMs", stats.elapsedMs());
+        return res;
+    }
+
+    private record PathPose(
+            double x,
+            double y,
+            double z,
+            float yaw,
+            float pitch,
+            float roll,
+            float fov,
+            Long timeTick
+    ) {}
+
+    private static final class ActivePathJob {
+        final CompletableFuture<JsonElement> future;
+        final Path outputPath;
+        final String format;
+        final int fps;
+        final Integer maxWidth;
+        final boolean hideHud;
+        final boolean hideHand;
+        final int settleFrames;
+        final boolean lockSimulation;
+        final float simulationSpeed;
+        final String ffmpegPath;
+        final List<PathPose> poses;
+        boolean initialized = false;
+        boolean prevHudHidden = false;
+        int currentIndex = 0;
+        int waitFrames = 0;
+        float tickAccumulator = 0.0f;
+        volatile boolean captureInFlight = false;
+        volatile boolean finished = false;
+        LensVideoRecorder recorder;
+
+        ActivePathJob(
+                CompletableFuture<JsonElement> future,
+                Path outputPath,
+                String format,
+                int fps,
+                Integer maxWidth,
+                boolean hideHud,
+                boolean hideHand,
+                int settleFrames,
+                boolean lockSimulation,
+                float simulationSpeed,
+                String ffmpegPath,
+                List<PathPose> poses
+        ) {
+            this.future = future;
+            this.outputPath = outputPath;
+            this.format = format;
+            this.fps = fps;
+            this.maxWidth = maxWidth;
+            this.hideHud = hideHud;
+            this.hideHand = hideHand;
+            this.settleFrames = settleFrames;
+            this.lockSimulation = lockSimulation;
+            this.simulationSpeed = simulationSpeed;
+            this.ffmpegPath = ffmpegPath;
+            this.poses = poses;
+        }
+    }
+
+    private static final class ActiveVideoStream {
+        final Path outputPath;
+        final String format;
+        final int fps;
+        final long intervalNs;
+        final Integer maxWidth;
+        final boolean hideHud;
+        final boolean hideHand;
+        final boolean prevHudHidden;
+        final boolean prevHandHidden;
+        final String ffmpegPath;
+        long nextCaptureNs = 0L;
+        volatile boolean captureInFlight = false;
+        volatile boolean stopping = false;
+        volatile boolean finalized = false;
+        volatile Throwable streamError;
+        volatile CompletableFuture<JsonElement> stopFuture;
+        LensVideoRecorder recorder;
+
+        ActiveVideoStream(
+                Path outputPath,
+                String format,
+                int fps,
+                Integer maxWidth,
+                boolean hideHud,
+                boolean hideHand,
+                boolean prevHudHidden,
+                boolean prevHandHidden,
+                String ffmpegPath
+        ) {
+            this.outputPath = outputPath;
+            this.format = format;
+            this.fps = fps;
+            this.intervalNs = Math.max(1_000_000L, 1_000_000_000L / Math.max(1, fps));
+            this.maxWidth = maxWidth;
+            this.hideHud = hideHud;
+            this.hideHand = hideHand;
+            this.prevHudHidden = prevHudHidden;
+            this.prevHandHidden = prevHandHidden;
+            this.ffmpegPath = ffmpegPath;
         }
     }
 }

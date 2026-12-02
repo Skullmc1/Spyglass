@@ -2,6 +2,9 @@ package dev.spyglass.lens.mixin;
 
 import dev.spyglass.lens.LensCamera;
 import net.minecraft.client.Camera;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
+import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -15,6 +18,22 @@ public abstract class CameraMixin {
     private boolean detached;
 
     @Shadow
+    @Final
+    private Quaternionf rotation;
+
+    @Shadow
+    @Final
+    private Vector3f forwards;
+
+    @Shadow
+    @Final
+    private Vector3f up;
+
+    @Shadow
+    @Final
+    private Vector3f left;
+
+    @Shadow
     protected abstract void setRotation(float yRot, float xRot);
 
     @Shadow
@@ -25,6 +44,13 @@ public abstract class CameraMixin {
         if (LensCamera.isActive()) {
             this.detached = true;
             this.setRotation(LensCamera.getYaw(), LensCamera.getPitch());
+            float roll = LensCamera.getRoll();
+            if (Math.abs(roll) > 1e-4f) {
+                float rad = (float) Math.toRadians(roll);
+                this.rotation.rotateZ(rad);
+                this.up.rotateAxis(rad, this.forwards.x, this.forwards.y, this.forwards.z);
+                this.left.rotateAxis(rad, this.forwards.x, this.forwards.y, this.forwards.z);
+            }
             this.setPosition(LensCamera.getX(), LensCamera.getY(), LensCamera.getZ());
             ci.cancel();
         }

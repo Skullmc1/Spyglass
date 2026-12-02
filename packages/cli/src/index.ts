@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { diffImages, renderComparisonCard } from "@spyglass/imaging";
+import { composeVideo, diffImages, renderComparisonCard, TrailerTransition } from "@spyglass/imaging";
 import {
   loadShotfile,
   runShotfile,
@@ -462,6 +462,90 @@ async function cmdCompare(args: string[]): Promise<void> {
   console.log(`Saved ${card.mode} comparison card (${card.width}x${card.height}) -> ${outPath}`);
 }
 
+async function cmdCompose(args: string[]): Promise<void> {
+  const cwd = getCallerCwd();
+  const valueFlags = new Set([
+    "--out",
+    "--format",
+    "--width",
+    "--height",
+    "--fps",
+    "--transition",
+    "--transition-sec",
+    "--intro-title",
+    "--intro-subtitle",
+    "--intro-badge",
+    "--outro-title",
+    "--outro-subtitle",
+    "--audio",
+    "--audio-volume",
+  ]);
+  const positional: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a.startsWith("-")) {
+      if (valueFlags.has(a)) i++;
+      continue;
+    }
+    positional.push(a);
+  }
+  if (positional.length === 0) {
+    throw new Error(
+      'Usage: spyglass compose <clip1.mp4> [clip2.mp4 ...] --out trailer.mp4 [--transition fade] [--fps 30] [--width 1280] [--height 720] [--intro-title "..."] [--audio music.mp3]',
+    );
+  }
+
+  const outPath = path.resolve(cwd, parseFlag(args, "--out") ?? "trailer.mp4");
+  const fmtArg = parseFlag(args, "--format");
+  const format =
+    fmtArg === "webp" || fmtArg === "gif" || fmtArg === "mp4"
+      ? fmtArg
+      : outPath.endsWith(".webp")
+        ? "webp"
+        : outPath.endsWith(".gif")
+          ? "gif"
+          : "mp4";
+  const widthArg = parseFlag(args, "--width");
+  const heightArg = parseFlag(args, "--height");
+  const fpsArg = parseFlag(args, "--fps");
+  const transArg = parseFlag(args, "--transition") as TrailerTransition | undefined;
+  const transSecArg = parseFlag(args, "--transition-sec");
+  const introTitle = parseFlag(args, "--intro-title");
+  const outroTitle = parseFlag(args, "--outro-title");
+  const audioArg = parseFlag(args, "--audio");
+  const audioVolArg = parseFlag(args, "--audio-volume");
+
+  const res = await composeVideo({
+    segments: positional.map((p) => ({ inputPath: path.resolve(cwd, p) })),
+    outputPath: outPath,
+    format,
+    width: widthArg ? Number.parseInt(widthArg, 10) : undefined,
+    height: heightArg ? Number.parseInt(heightArg, 10) : undefined,
+    fps: fpsArg ? Number.parseInt(fpsArg, 10) : undefined,
+    transition: transArg,
+    transitionDurationSec: transSecArg ? Number.parseFloat(transSecArg) : undefined,
+    intro: introTitle
+      ? {
+          title: introTitle,
+          subtitle: parseFlag(args, "--intro-subtitle"),
+          badge: parseFlag(args, "--intro-badge"),
+        }
+      : undefined,
+    outro: outroTitle
+      ? {
+          title: outroTitle,
+          subtitle: parseFlag(args, "--outro-subtitle"),
+        }
+      : undefined,
+    audioPath: audioArg ? path.resolve(cwd, audioArg) : undefined,
+    audioVolume: audioVolArg ? Number.parseFloat(audioVolArg) : undefined,
+  });
+
+  console.log(
+    `Composed trailer (${res.width}x${res.height} @ ${res.fps}fps, ${res.durationSec}s, ${(res.sizeBytes / 1024).toFixed(1)} KB) -> ${res.outputPath}`,
+  );
+}
+
 async function cmdSmoke(args: string[]): Promise<void> {
   const cwd = getCallerCwd();
   const mcVersion = parseFlag(args, "--mc") ?? DEFAULT_MC_VERSION;
@@ -641,6 +725,9 @@ async function main(): Promise<void> {
     case "compare":
       await cmdCompare(args);
       break;
+    case "compose":
+      await cmdCompose(args);
+      break;
     case "smoke":
       await cmdSmoke(args);
       break;
@@ -671,6 +758,7 @@ Commands:
   watch    <shotfile.yaml>                       Keep session alive and re-run on plugin/mod rebuild
   diff     <base.png> <actual.png> [--out p.png] Compare two screenshots and emit a diff heatmap
   compare  <left.png> <right.png> --out c.png    Render a split-screen or side-by-side showcase card
+  compose  <c1.mp4> <c2.mp4> --out trailer.mp4   Stitch clips with crossfades, title cards & soundtrack
   mcp                                            Start Spyglass MCP server over stdio
   smoke / smoke-m1 / smoke-fabric / smoke-neoforge
                                                  Run built-in end-to-end verification tests`);

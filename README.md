@@ -82,6 +82,16 @@ Tested across **Farmer's Delight Refabricated**, **AppleSkin**, **Traveler's Bac
 | :---: | :---: |
 | ![Sunrise to Sunset Flythrough](docs/showcase/studio2-flythrough.webp) | ![Interactive Shop Clip](docs/showcase/studio2-shop-clip.webp) |
 
+#### 60 FPS Cinema Engine (`render_path` Direct RGBA Pipe, Camera Roll, Slow-Mo & `compose_video`)
+
+| Camera Roll Dutch Tilt (`roll: -10°` + BSL Shaders) | Multi-Scene Composed Trailer Frame (`compose_video` Lower Third) |
+| :---: | :---: |
+| ![Dutch Tilt Cinema Hero](docs/showcase/cinema-dutch-tilt-hero.png) | ![Composed Trailer Lower Third](docs/showcase/cinema-lower-third-shot.png) |
+
+**Automated Multi-Scene Composed Trailer Preview (`record_path` 60 FPS + `record_clip` 30 FPS + `compose_video`):**
+
+![Spyglass Cinema Engine Trailer Preview](docs/showcase/cinema-trailer-preview.webp)
+
 ---
 
 ### 2. [Arcanum v1.12.5](https://github.com/Skullmc1/Arcanum) (Paper 26.3) — Codex GUIs, Live HUD, Particle Trails & `/hat`
@@ -150,7 +160,7 @@ flowchart LR
 3. **Imaging, Linters & Showcase Studio (`@spyglass/imaging` + `@spyglass/mcp`):**
    - **Automated Linters:** Flags `LEAKED_MINIMESSAGE` (`<gradient:...>`), `UNPARSED_PLACEHOLDER` (`%player_name%`), `RAW_LEGACY_COLOR` (`&a`/`§`), `UNTRANSLATED_KEY`, `MISSING_TEXTURE` (`missingno` magenta-black checkerboard pixel scan), and correlated Paper `SERVER_ERROR` stack traces.
    - **Contact Sheets & Overlays:** Stitches multi-slot tooltip contact sheets to save agent vision tokens, and draws `slot_indices` debug overlays for zero-knowledge GUI mapping.
-   - **Showcase Studio 2.0:** Generates blurred-backdrop/gradient GUI marketing cards (`showcaseCard`), split-screen & side-by-side comparison banners (`compare_card` / `spyglass compare`), instant studio pedestals (`build_studio`), auto-framed shots (`frame_box`, `frame_display`), orbital turntables (`record_orbit`), Catmull-Rom spline camera flythroughs with `timeSweep` (`record_path`), and live interactive action clips (`record_clip`) exported to **WebP / GIF / MP4** via `ffmpeg`.
+   - **Cinema & Showcase Studio (`v0.4.0`):** Direct-to-`ffmpeg` raw RGBA framebuffer pipe inside Lens (15× faster, true **30–60 FPS** up to 4K), **camera roll** (Dutch tilt / banking), **deterministic simulation stepping** (`lockSimulation` + `simulationSpeed` slow-mo via `/tick`), Catmull-Rom spline flythroughs (`record_path` + `timeSweep`), orbital turntables (`record_orbit`), live real-time action streams (`record_clip`), **multi-scene trailer composition** (`compose_video` / `spyglass compose` with `xfade` crossfades, intro/outro title cards, lower-third captions, speed ramps, and optional soundtrack), blurred-backdrop GUI cards (`showcaseCard`), and split/side-by-side comparison banners (`compare_card` / `spyglass compare`).
 4. **Zero-Config Distribution:** Ships a standalone CLI bundle (`bin/spyglass.mjs`) and automatically downloads & SHA-256-verifies prebuilt Lens mod JARs from GitHub Releases into `~/.spyglass/lens/` when not building from source.
 
 ---
@@ -222,6 +232,7 @@ pnpm spyglass smoke-neoforge
 | `spyglass watch <shotfile.yaml>` | Keep session alive and re-run whenever your plugin or mod JAR rebuilds |
 | `spyglass diff <base.png> <actual.png> [--out diff.png] [--max 0.5]` | Compare two screenshots and emit a 3-panel diff heatmap |
 | `spyglass compare <left.png> <right.png> --out c.png [--mode split\|side_by_side]` | Render a split-screen or side-by-side showcase comparison card |
+| `spyglass compose <c1.mp4> <c2.mp4> --out trailer.mp4 [--intro-title "..."] [--audio m.mp3]` | Stitch multiple clips into a polished trailer with crossfades, title cards & music |
 | `spyglass mcp` | Start the Spyglass stdio MCP server for AI coding agents |
 | `spyglass smoke` / `smoke-m1` / `smoke-fabric` / `smoke-neoforge` | Run built-in end-to-end smoke checks across Paper, Fabric, and NeoForge 26.3 |
 
@@ -352,6 +363,7 @@ Add Spyglass to your MCP client config (Antigravity, Claude Code, Cursor, Codex,
 - **`spyglass_inspect`** — Fast zero-screenshot inspection of open GUI slots/lore/widgets, scoreboard, bossbars, title, actionbar, recent chat, nearby `Display`/`ArmorStand` entities, lint findings, and server errors.
 - **`spyglass_diff`** — Compare two PNGs and return diff percentage, similarity, and a 3-panel diff heatmap.
 - **`spyglass_compare`** — Render a publication-ready split-screen or side-by-side showcase comparison card from any two PNG files.
+- **`spyglass_compose`** — Stitch multiple MP4/WebP/GIF clips into a single trailer with `xfade` transitions, intro/outro title cards, lower-third captions, speed ramps, and optional soundtrack.
 - **`spyglass_run_shotfile`** — Run any declarative `spyglass.yaml` suite reusing the active warm session.
 - **`spyglass_showcase`** — One-call generator for GUI marketing cards (`gui_card`), auto-framed freecam hero shots (`hero_shot`), and orbital turntable clips (`orbit_clip`).
 

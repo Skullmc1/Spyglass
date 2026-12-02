@@ -112,6 +112,7 @@ export const SetCameraParamsSchema = z.object({
   z: z.number(),
   yaw: z.number(),
   pitch: z.number(),
+  roll: z.number().min(-180).max(180).optional(),
   fov: z.number().min(15).max(120).optional(),
   hideHand: z.boolean().default(true),
 });
@@ -122,6 +123,7 @@ export const SetCameraResultSchema = z.object({
   z: z.number(),
   yaw: z.number(),
   pitch: z.number(),
+  roll: z.number().optional(),
   fov: z.number().nullable(),
 });
 
@@ -214,6 +216,59 @@ export const PressKeyResultSchema = z.object({
   keyCode: z.number().int(),
 });
 
+export const PathPoseSchema = z.object({
+  x: z.number(),
+  y: z.number(),
+  z: z.number(),
+  yaw: z.number(),
+  pitch: z.number(),
+  roll: z.number().optional(),
+  fov: z.number().optional(),
+  timeTick: z.number().int().optional(),
+});
+
+export const VideoFinishResultSchema = z.object({
+  outputPath: z.string(),
+  format: z.string(),
+  frameCount: z.number().int().nonnegative(),
+  fps: z.number().int().positive(),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+  sizeBytes: z.number().int().nonnegative(),
+  elapsedMs: z.number().nonnegative(),
+});
+
+export const RenderPathParamsSchema = z.object({
+  outputPath: z.string().min(1),
+  format: z.enum(["mp4", "webp", "gif"]).default("mp4"),
+  fps: z.number().int().min(1).max(60).default(30),
+  maxWidth: z.number().int().min(160).max(3840).optional(),
+  hideHud: z.boolean().default(true),
+  hideHand: z.boolean().default(true),
+  settleFrames: z.number().int().min(1).max(10).default(1),
+  lockSimulation: z.boolean().default(false),
+  simulationSpeed: z.number().min(0.05).max(10).default(1.0),
+  ffmpegPath: z.string().optional(),
+  poses: z.array(PathPoseSchema).min(1),
+});
+
+export const StartVideoParamsSchema = z.object({
+  outputPath: z.string().min(1),
+  format: z.enum(["mp4", "webp", "gif"]).default("mp4"),
+  fps: z.number().int().min(1).max(60).default(30),
+  maxWidth: z.number().int().min(160).max(3840).optional(),
+  hideHud: z.boolean().default(false),
+  hideHand: z.boolean().default(false),
+  ffmpegPath: z.string().optional(),
+});
+export const StartVideoResultSchema = z.object({
+  recording: z.boolean(),
+  outputPath: z.string(),
+  fps: z.number().int().positive(),
+});
+
+export const StopVideoParamsSchema = z.object({});
+
 export const LensMethodMap = {
   ping: { params: PingParamsSchema, result: PingResultSchema },
   connect: { params: ConnectParamsSchema, result: ConnectResultSchema },
@@ -224,6 +279,9 @@ export const LensMethodMap = {
   send_command: { params: SendCommandParamsSchema, result: SendCommandResultSchema },
   wait_ready: { params: WaitReadyParamsSchema, result: WaitReadyResultSchema },
   capture: { params: CaptureParamsSchema, result: CaptureResultSchema },
+  render_path: { params: RenderPathParamsSchema, result: VideoFinishResultSchema },
+  start_video: { params: StartVideoParamsSchema, result: StartVideoResultSchema },
+  stop_video: { params: StopVideoParamsSchema, result: VideoFinishResultSchema },
   click_slot: { params: ClickSlotParamsSchema, result: ClickSlotResultSchema },
   hover_slot: { params: HoverSlotParamsSchema, result: HoverSlotResultSchema },
   clear_hover: { params: ClearHoverParamsSchema, result: ClearHoverResultSchema },

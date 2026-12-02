@@ -2,8 +2,8 @@
 
 // packages/cli/src/index.ts
 import fs8 from "node:fs";
-import fsp15 from "node:fs/promises";
-import path17 from "node:path";
+import fsp16 from "node:fs/promises";
+import path18 from "node:path";
 
 // packages/imaging/dist/crop.js
 import sharp from "sharp";
@@ -488,6 +488,8 @@ function computeCameraPath(input) {
   const ys = kfs.map((k) => k.y);
   const zs = kfs.map((k) => k.z);
   const fovs = kfs.map((k) => k.fov ?? defaultFov);
+  const rolls = kfs.map((k) => k.roll ?? 0);
+  const hasAnyRoll = kfs.some((k) => k.roll !== void 0 && Math.abs(k.roll) > 1e-4);
   const anyPerKfLookAt = kfs.some((k) => k.lookAt !== void 0);
   const hasAnyLookAt = anyPerKfLookAt || input.lookAt !== void 0;
   const hasExplicitAngles = !hasAnyLookAt && kfs.some((k) => k.yaw !== void 0 || k.pitch !== void 0);
@@ -499,6 +501,7 @@ function computeCameraPath(input) {
   const denom = closed ? count : count - 1;
   const positions = [];
   const sampledFovs = [];
+  const sampledRolls = [];
   const sampledTargets = [];
   const sampledYaws = [];
   const sampledPitches = [];
@@ -514,8 +517,10 @@ function computeCameraPath(input) {
       z: sampleScalarSeries(zs, segIdx, localT, interp, closed)
     };
     const fov = Math.max(15, Math.min(120, sampleScalarSeries(fovs, segIdx, localT, interp, closed)));
+    const roll = hasAnyRoll ? Math.max(-180, Math.min(180, sampleScalarSeries(rolls, segIdx, localT, interp, closed))) : 0;
     positions.push(pos);
     sampledFovs.push(fov);
+    sampledRolls.push(roll);
     if (anyPerKfLookAt) {
       sampledTargets.push({
         x: sampleScalarSeries(lookXs, segIdx, localT, interp, closed),
@@ -533,8 +538,10 @@ function computeCameraPath(input) {
   for (let i = 0; i < count; i++) {
     const pos = positions[i];
     const fov = sampledFovs[i];
+    const roll = sampledRolls[i];
     if (hasAnyLookAt) {
-      poses.push(lookAtPose(pos, sampledTargets[i], fov));
+      const base = lookAtPose(pos, sampledTargets[i], fov);
+      poses.push(hasAnyRoll ? { ...base, roll } : base);
     } else if (hasExplicitAngles) {
       poses.push({
         x: pos.x,
@@ -542,6 +549,7 @@ function computeCameraPath(input) {
         z: pos.z,
         yaw: sampledYaws[i],
         pitch: sampledPitches[i],
+        ...hasAnyRoll ? { roll } : {},
         fov
       });
     } else {
@@ -552,7 +560,8 @@ function computeCameraPath(input) {
         y: pos.y + (next.y - prev.y),
         z: pos.z + (next.z - prev.z)
       };
-      poses.push(lookAtPose(pos, target, fov));
+      const base = lookAtPose(pos, target, fov);
+      poses.push(hasAnyRoll ? { ...base, roll } : base);
     }
   }
   return poses;
@@ -853,10 +862,319 @@ async function encodeAnimation(framePngs, options) {
   }
 }
 
+// packages/imaging/dist/composer.js
+import { execFile as execFile2 } from "node:child_process";
+import fsp2 from "node:fs/promises";
+import os2 from "node:os";
+import path2 from "node:path";
+import { promisify as promisify2 } from "node:util";
+import sharp7 from "sharp";
+var execFileAsync2 = promisify2(execFile2);
+function escapeXml4(str) {
+  return str.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;");
+}
+async function probeDurationSec(ffmpegExe, filePath) {
+  const ffprobe = ffmpegExe.toLowerCase().endsWith("ffmpeg.exe") ? ffmpegExe.slice(0, -10) + "ffprobe.exe" : ffmpegExe.endsWith("ffmpeg") ? ffmpegExe.slice(0, -6) + "ffprobe" : "ffprobe";
+  try {
+    const { stdout } = await execFileAsync2(ffprobe, [
+      "-v",
+      "error",
+      "-show_entries",
+      "format=duration",
+      "-of",
+      "default=noprint_wrappers=1:nokey=1",
+      filePath
+    ], { timeout: 15e3 });
+    const val = Number.parseFloat(stdout.trim());
+    if (Number.isFinite(val) && val > 0)
+      return val;
+  } catch {
+  }
+  try {
+    const res = await execFileAsync2(ffmpegExe, ["-i", filePath, "-f", "null", "-"], {
+      timeout: 2e4
+    }).catch((err) => ({ stderr: err.stderr ?? "" }));
+    const stderr = res.stderr ?? "";
+    const match = stderr.match(/time=(\d+):(\d+):(\d+(?:\.\d+)?)/g);
+    const last = match?.at(-1);
+    if (last) {
+      const m = last.match(/time=(\d+):(\d+):(\d+(?:\.\d+)?)/);
+      if (m) {
+        const secs = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
+        if (Number.isFinite(secs) && secs > 0)
+          return secs;
+      }
+    }
+  } catch {
+  }
+  return 2;
+}
+async function renderTitleCardPng(width, height, spec) {
+  const bg = spec.backdrop === "dark_studio" ? `<rect width="${width}" height="${height}" fill="#0b1120"/>` : `<defs>
+          <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#090d1a"/>
+            <stop offset="50%" stop-color="#172038"/>
+            <stop offset="100%" stop-color="#1e1b4b"/>
+          </linearGradient>
+          <radialGradient id="glow" cx="50%" cy="46%" r="55%">
+            <stop offset="0%" stop-color="rgba(56,189,248,0.22)"/>
+            <stop offset="100%" stop-color="rgba(56,189,248,0)"/>
+          </radialGradient>
+        </defs>
+        <rect width="${width}" height="${height}" fill="url(#bg)"/>
+        <rect width="${width}" height="${height}" fill="url(#glow)"/>`;
+  const titleSize = Math.max(32, Math.round(height * 0.075));
+  const subSize = Math.max(16, Math.round(height * 0.032));
+  const cy = Math.round(height * 0.5);
+  const parts = [];
+  if (spec.badge) {
+    const bw = Math.max(110, Math.round(spec.badge.length * 9.5 + 36));
+    const bh = 32;
+    const bx = Math.round((width - bw) / 2);
+    const by = cy - titleSize - 42;
+    parts.push(`<rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="16" fill="rgba(15,23,42,0.85)" stroke="#38bdf8" stroke-width="1.5"/>`, `<text x="${width / 2}" y="${by + 21}" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="14" font-weight="700" letter-spacing="1.2" fill="#7dd3fc">${escapeXml4(spec.badge.toUpperCase())}</text>`);
+  }
+  parts.push(`<text x="${width / 2}" y="${cy}" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="${titleSize}" font-weight="800" fill="#f8fafc">${escapeXml4(spec.title)}</text>`, `<rect x="${Math.round(width * 0.42)}" y="${cy + 16}" width="${Math.round(width * 0.16)}" height="3" rx="1.5" fill="#38bdf8"/>`);
+  if (spec.subtitle) {
+    parts.push(`<text x="${width / 2}" y="${cy + 24 + subSize + 10}" text-anchor="middle" font-family="'Segoe UI', system-ui, sans-serif" font-size="${subSize}" font-weight="500" fill="#cbd5e1">${escapeXml4(spec.subtitle)}</text>`);
+  }
+  const svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">${bg}${parts.join("\n")}</svg>`;
+  return sharp7(Buffer.from(svg, "utf8")).png().toBuffer();
+}
+async function renderLowerThirdPng(width, height, spec) {
+  const padX = Math.round(width * 0.035);
+  const padBottom = Math.round(height * 0.055);
+  const titleSize = Math.max(20, Math.round(height * 0.034));
+  const subSize = Math.max(13, Math.round(height * 0.02));
+  const titleText = spec.title ?? "";
+  const subText = spec.subtitle ?? "";
+  const longest = Math.max(titleText.length * titleSize * 0.56, subText.length * subSize * 0.56, 180);
+  const boxW = Math.min(Math.round(width * 0.65), Math.round(longest + 56));
+  const boxH = (spec.title ? titleSize + 14 : 0) + (spec.subtitle ? subSize + 10 : 0) + (spec.badge ? 26 : 0) + 22;
+  const bx = padX;
+  const by = height - padBottom - boxH;
+  const lines = [];
+  let cursorY = by + 18;
+  if (spec.badge) {
+    lines.push(`<text x="${bx + 20}" y="${cursorY + 10}" font-family="'Segoe UI', system-ui, sans-serif" font-size="12" font-weight="700" letter-spacing="1.2" fill="#38bdf8">${escapeXml4(spec.badge.toUpperCase())}</text>`);
+    cursorY += 22;
+  }
+  if (spec.title) {
+    lines.push(`<text x="${bx + 20}" y="${cursorY + titleSize - 4}" font-family="'Segoe UI', system-ui, sans-serif" font-size="${titleSize}" font-weight="700" fill="#f8fafc">${escapeXml4(spec.title)}</text>`);
+    cursorY += titleSize + 8;
+  }
+  if (spec.subtitle) {
+    lines.push(`<text x="${bx + 20}" y="${cursorY + subSize - 2}" font-family="'Segoe UI', system-ui, sans-serif" font-size="${subSize}" font-weight="500" fill="#cbd5e1">${escapeXml4(spec.subtitle)}</text>`);
+  }
+  const svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
+    <rect x="${bx}" y="${by}" width="${boxW}" height="${boxH}" rx="10" fill="rgba(2,6,23,0.78)" stroke="rgba(255,255,255,0.16)" stroke-width="1.2"/>
+    <rect x="${bx}" y="${by + 10}" width="4" height="${boxH - 20}" rx="2" fill="#38bdf8"/>
+    ${lines.join("\n")}
+  </svg>`;
+  return sharp7(Buffer.from(svg, "utf8")).png().toBuffer();
+}
+async function composeVideo(options) {
+  if (!options.segments || options.segments.length === 0) {
+    throw new Error("composeVideo requires at least one segment");
+  }
+  const ffmpeg = await findFfmpeg();
+  if (!ffmpeg) {
+    throw new Error("ffmpeg not found on PATH (required for compose_video).");
+  }
+  const format = options.format ?? "mp4";
+  const width = Math.max(160, Math.round((options.width ?? 1280) / 2) * 2);
+  const height = Math.max(120, Math.round((options.height ?? 720) / 2) * 2);
+  const fps = Math.max(1, Math.min(60, options.fps ?? 30));
+  const defaultTransition = options.transition ?? "fade";
+  const defaultTransDur = Math.max(0.1, Math.min(2.5, options.transitionDurationSec ?? 0.6));
+  const outPath = path2.resolve(options.outputPath);
+  await fsp2.mkdir(path2.dirname(outPath), { recursive: true });
+  const tmpDir = await fsp2.mkdtemp(path2.join(os2.tmpdir(), "spyglass-compose-"));
+  try {
+    const prepared = [];
+    if (options.intro) {
+      const introDur = Math.max(0.5, options.intro.durationSec ?? 2.2);
+      const introPng = await renderTitleCardPng(width, height, options.intro);
+      const introPath = path2.join(tmpDir, "intro.png");
+      await fsp2.writeFile(introPath, introPng);
+      prepared.push({
+        inputArgs: ["-loop", "1", "-t", introDur.toFixed(3), "-framerate", String(fps), "-i", introPath],
+        durationSec: introDur,
+        speed: 1,
+        transition: defaultTransition,
+        transitionDurationSec: defaultTransDur
+      });
+    }
+    for (let i = 0; i < options.segments.length; i++) {
+      const seg = options.segments[i];
+      const absInput = path2.resolve(seg.inputPath);
+      await fsp2.access(absInput);
+      const rawDur = await probeDurationSec(ffmpeg, absInput);
+      const speed = Math.max(0.1, Math.min(8, seg.speed ?? 1));
+      const start = Math.max(0, seg.trimStartSec ?? 0);
+      const end = seg.trimEndSec !== void 0 ? Math.min(rawDur, Math.max(start + 0.2, seg.trimEndSec)) : rawDur;
+      const effectiveDur = Math.max(0.25, (end - start) / speed);
+      let overlayPath;
+      if (seg.title || seg.subtitle || seg.badge) {
+        const ovBuf = await renderLowerThirdPng(width, height, {
+          title: seg.title,
+          subtitle: seg.subtitle,
+          badge: seg.badge
+        });
+        overlayPath = path2.join(tmpDir, `lower_third_${i}.png`);
+        await fsp2.writeFile(overlayPath, ovBuf);
+      }
+      prepared.push({
+        inputArgs: ["-i", absInput],
+        durationSec: effectiveDur,
+        speed,
+        trimStartSec: start > 0 ? start : void 0,
+        trimEndSec: seg.trimEndSec !== void 0 ? end : void 0,
+        overlayPath,
+        transition: seg.transition ?? defaultTransition,
+        transitionDurationSec: Math.max(0.1, Math.min(2.5, seg.transitionDurationSec ?? defaultTransDur))
+      });
+    }
+    if (options.outro) {
+      const outroDur = Math.max(0.5, options.outro.durationSec ?? 2.4);
+      const outroPng = await renderTitleCardPng(width, height, options.outro);
+      const outroPath = path2.join(tmpDir, "outro.png");
+      await fsp2.writeFile(outroPath, outroPng);
+      prepared.push({
+        inputArgs: ["-loop", "1", "-t", outroDur.toFixed(3), "-framerate", String(fps), "-i", outroPath],
+        durationSec: outroDur,
+        speed: 1,
+        transition: defaultTransition,
+        transitionDurationSec: defaultTransDur
+      });
+    }
+    const args = ["-y", "-hide_banner", "-loglevel", "warning"];
+    const clipInputIdx = [];
+    const overlayInputIdx = [];
+    let nextInput = 0;
+    for (const p of prepared) {
+      clipInputIdx.push(nextInput++);
+      args.push(...p.inputArgs);
+      if (p.overlayPath) {
+        overlayInputIdx.push(nextInput++);
+        args.push("-loop", "1", "-t", p.durationSec.toFixed(3), "-i", p.overlayPath);
+      } else {
+        overlayInputIdx.push(null);
+      }
+    }
+    let audioInputIndex = null;
+    if (options.audioPath && format === "mp4") {
+      const absAudio = path2.resolve(options.audioPath);
+      await fsp2.access(absAudio);
+      audioInputIndex = nextInput++;
+      args.push("-stream_loop", "-1", "-i", absAudio);
+    }
+    const filterParts = [];
+    const normalizedLabels = [];
+    for (let i = 0; i < prepared.length; i++) {
+      const p = prepared[i];
+      const inIdx = clipInputIdx[i];
+      const chain = [];
+      if (p.trimStartSec !== void 0 || p.trimEndSec !== void 0) {
+        const parts = [];
+        if (p.trimStartSec !== void 0)
+          parts.push(`start=${p.trimStartSec.toFixed(3)}`);
+        if (p.trimEndSec !== void 0)
+          parts.push(`end=${p.trimEndSec.toFixed(3)}`);
+        chain.push(`trim=${parts.join(":")}`);
+      }
+      chain.push(p.speed !== 1 ? `setpts=(PTS-STARTPTS)/${p.speed.toFixed(4)}` : "setpts=PTS-STARTPTS");
+      chain.push(`fps=${fps}`);
+      chain.push(`scale=${width}:${height}:force_original_aspect_ratio=decrease:flags=lanczos`);
+      chain.push(`pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=#090d1a`);
+      chain.push("setsar=1");
+      chain.push("format=yuva420p");
+      const baseLabel = `vbase${i}`;
+      filterParts.push(`[${inIdx}:v]${chain.join(",")}[${baseLabel}]`);
+      const ovIdx = overlayInputIdx[i];
+      if (ovIdx !== null && ovIdx !== void 0) {
+        const outLabel = `vseg${i}`;
+        const showStart = Math.min(0.25, p.durationSec * 0.15).toFixed(3);
+        const showEnd = Math.max(0.2, p.durationSec - 0.25).toFixed(3);
+        filterParts.push(`[${baseLabel}][${ovIdx}:v]overlay=0:0:shortest=1:enable='between(t,${showStart},${showEnd})',format=yuv420p[${outLabel}]`);
+        normalizedLabels.push(outLabel);
+      } else {
+        const outLabel = `vseg${i}`;
+        filterParts.push(`[${baseLabel}]format=yuv420p[${outLabel}]`);
+        normalizedLabels.push(outLabel);
+      }
+    }
+    let finalVideoLabel;
+    let totalDurationSec = prepared[0].durationSec;
+    if (prepared.length === 1) {
+      finalVideoLabel = normalizedLabels[0];
+    } else {
+      let currentLabel = normalizedLabels[0];
+      for (let i = 1; i < prepared.length; i++) {
+        const nextClip = prepared[i];
+        const nextLabel = normalizedLabels[i];
+        const outLabel = i === prepared.length - 1 ? "vout" : `vx${i}`;
+        const tr = nextClip.transition;
+        if (tr === "cut") {
+          filterParts.push(`[${currentLabel}][${nextLabel}]concat=n=2:v=1:a=0[${outLabel}]`);
+          totalDurationSec += nextClip.durationSec;
+        } else {
+          const maxSafe = Math.max(0.1, Math.min(totalDurationSec - 0.05, nextClip.durationSec - 0.05) * 0.8);
+          const transDur = Math.min(nextClip.transitionDurationSec, maxSafe);
+          const offset = Math.max(0.05, totalDurationSec - transDur);
+          filterParts.push(`[${currentLabel}][${nextLabel}]xfade=transition=${tr}:duration=${transDur.toFixed(3)}:offset=${offset.toFixed(3)}[${outLabel}]`);
+          totalDurationSec = offset + nextClip.durationSec;
+        }
+        currentLabel = outLabel;
+      }
+      finalVideoLabel = currentLabel;
+    }
+    if (audioInputIndex !== null) {
+      const vol = Math.max(0, Math.min(2, options.audioVolume ?? 0.7));
+      const fadeSec = Math.max(0.1, Math.min(totalDurationSec * 0.3, options.audioFadeSec ?? 1.2));
+      const fadeOutStart = Math.max(0, totalDurationSec - fadeSec);
+      filterParts.push(`[${audioInputIndex}:a]atrim=0:${totalDurationSec.toFixed(3)},asetpts=PTS-STARTPTS,volume=${vol.toFixed(2)},afade=t=in:st=0:d=${fadeSec.toFixed(2)},afade=t=out:st=${fadeOutStart.toFixed(2)}:d=${fadeSec.toFixed(2)}[aout]`);
+    }
+    if (format === "gif") {
+      filterParts.push(`[${finalVideoLabel}]split[gs0][gs1];[gs0]palettegen=max_colors=256:stats_mode=diff[gp];[gs1][gp]paletteuse=dither=bayer:bayer_scale=3[vfinal]`);
+      finalVideoLabel = "vfinal";
+    }
+    args.push("-filter_complex", filterParts.join(";"), "-map", `[${finalVideoLabel}]`);
+    if (audioInputIndex !== null) {
+      args.push("-map", "[aout]", "-c:a", "aac", "-b:a", "192k", "-shortest");
+    } else {
+      args.push("-an");
+    }
+    if (format === "webp") {
+      args.push("-c:v", "libwebp", "-lossless", "0", "-quality", "85", "-loop", "0");
+    } else if (format === "gif") {
+      args.push("-loop", "0");
+    } else {
+      args.push("-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p", "-crf", "17", "-movflags", "+faststart");
+    }
+    args.push(outPath);
+    await execFileAsync2(ffmpeg, args, { timeout: 18e4 });
+    const stat = await fsp2.stat(outPath);
+    return {
+      outputPath: outPath,
+      format,
+      width,
+      height,
+      fps,
+      durationSec: Number(totalDurationSec.toFixed(2)),
+      segmentCount: options.segments.length,
+      sizeBytes: stat.size
+    };
+  } finally {
+    await fsp2.rm(tmpDir, { recursive: true, force: true }).catch(() => {
+    });
+  }
+}
+
 // packages/mcp/dist/session.js
 import fs6 from "node:fs";
-import fsp12 from "node:fs/promises";
-import path14 from "node:path";
+import fsp13 from "node:fs/promises";
+import path15 from "node:path";
 import { z as z3 } from "zod";
 
 // packages/protocol/dist/state.js
@@ -1068,6 +1386,7 @@ var SetCameraParamsSchema = z2.object({
   z: z2.number(),
   yaw: z2.number(),
   pitch: z2.number(),
+  roll: z2.number().min(-180).max(180).optional(),
   fov: z2.number().min(15).max(120).optional(),
   hideHand: z2.boolean().default(true)
 });
@@ -1078,6 +1397,7 @@ var SetCameraResultSchema = z2.object({
   z: z2.number(),
   yaw: z2.number(),
   pitch: z2.number(),
+  roll: z2.number().optional(),
   fov: z2.number().nullable()
 });
 var ResetCameraParamsSchema = z2.object({});
@@ -1160,6 +1480,54 @@ var PressKeyResultSchema = z2.object({
   pressed: z2.boolean(),
   keyCode: z2.number().int()
 });
+var PathPoseSchema = z2.object({
+  x: z2.number(),
+  y: z2.number(),
+  z: z2.number(),
+  yaw: z2.number(),
+  pitch: z2.number(),
+  roll: z2.number().optional(),
+  fov: z2.number().optional(),
+  timeTick: z2.number().int().optional()
+});
+var VideoFinishResultSchema = z2.object({
+  outputPath: z2.string(),
+  format: z2.string(),
+  frameCount: z2.number().int().nonnegative(),
+  fps: z2.number().int().positive(),
+  width: z2.number().int().positive(),
+  height: z2.number().int().positive(),
+  sizeBytes: z2.number().int().nonnegative(),
+  elapsedMs: z2.number().nonnegative()
+});
+var RenderPathParamsSchema = z2.object({
+  outputPath: z2.string().min(1),
+  format: z2.enum(["mp4", "webp", "gif"]).default("mp4"),
+  fps: z2.number().int().min(1).max(60).default(30),
+  maxWidth: z2.number().int().min(160).max(3840).optional(),
+  hideHud: z2.boolean().default(true),
+  hideHand: z2.boolean().default(true),
+  settleFrames: z2.number().int().min(1).max(10).default(1),
+  lockSimulation: z2.boolean().default(false),
+  simulationSpeed: z2.number().min(0.05).max(10).default(1),
+  ffmpegPath: z2.string().optional(),
+  poses: z2.array(PathPoseSchema).min(1)
+});
+var StartVideoParamsSchema = z2.object({
+  outputPath: z2.string().min(1),
+  format: z2.enum(["mp4", "webp", "gif"]).default("mp4"),
+  fps: z2.number().int().min(1).max(60).default(30),
+  maxWidth: z2.number().int().min(160).max(3840).optional(),
+  hideHud: z2.boolean().default(false),
+  hideHand: z2.boolean().default(false),
+  ffmpegPath: z2.string().optional()
+});
+var StartVideoResultSchema = z2.object({
+  recording: z2.boolean(),
+  outputPath: z2.string(),
+  fps: z2.number().int().positive()
+});
+var StopVideoParamsSchema = z2.object({});
 var LensMethodMap = {
   ping: { params: PingParamsSchema, result: PingResultSchema },
   connect: { params: ConnectParamsSchema, result: ConnectResultSchema },
@@ -1170,6 +1538,9 @@ var LensMethodMap = {
   send_command: { params: SendCommandParamsSchema, result: SendCommandResultSchema },
   wait_ready: { params: WaitReadyParamsSchema, result: WaitReadyResultSchema },
   capture: { params: CaptureParamsSchema, result: CaptureResultSchema },
+  render_path: { params: RenderPathParamsSchema, result: VideoFinishResultSchema },
+  start_video: { params: StartVideoParamsSchema, result: StartVideoResultSchema },
+  stop_video: { params: StopVideoParamsSchema, result: VideoFinishResultSchema },
   click_slot: { params: ClickSlotParamsSchema, result: ClickSlotResultSchema },
   hover_slot: { params: HoverSlotParamsSchema, result: HoverSlotResultSchema },
   clear_hover: { params: ClearHoverParamsSchema, result: ClearHoverResultSchema },
@@ -1224,8 +1595,8 @@ var RpcEventSchema = z2.object({
 });
 
 // packages/runtime/dist/paths.js
-import os2 from "node:os";
-import path2 from "node:path";
+import os3 from "node:os";
+import path3 from "node:path";
 var DEFAULT_MC_VERSION = "26.3";
 var SPYGLASS_GITHUB_REPO = "Skullmc1/Spyglass";
 var MIN_JAVA_MAJOR = 25;
@@ -1265,29 +1636,29 @@ function getRequiredJavaMajor(mcVersion) {
   return getJavaVersionRange(mcVersion).minMajor;
 }
 function getSpyglassPaths(customRoot) {
-  const root = path2.resolve(customRoot ?? process.env.SPYGLASS_HOME ?? path2.join(os2.homedir(), ".spyglass"));
-  const minecraftDir = path2.join(root, "minecraft");
+  const root = path3.resolve(customRoot ?? process.env.SPYGLASS_HOME ?? path3.join(os3.homedir(), ".spyglass"));
+  const minecraftDir = path3.join(root, "minecraft");
   return {
     root,
-    javaDir: path2.join(root, "java"),
+    javaDir: path3.join(root, "java"),
     minecraftDir,
-    versionsDir: path2.join(minecraftDir, "versions"),
-    librariesDir: path2.join(minecraftDir, "libraries"),
-    assetsDir: path2.join(minecraftDir, "assets"),
-    nativesDir: path2.join(minecraftDir, "natives"),
-    modsCacheDir: path2.join(minecraftDir, "mods"),
-    lensDir: path2.join(root, "lens"),
-    paperDir: path2.join(root, "paper"),
-    neoforgeDir: path2.join(root, "neoforge"),
-    instancesDir: path2.join(root, "instances")
+    versionsDir: path3.join(minecraftDir, "versions"),
+    librariesDir: path3.join(minecraftDir, "libraries"),
+    assetsDir: path3.join(minecraftDir, "assets"),
+    nativesDir: path3.join(minecraftDir, "natives"),
+    modsCacheDir: path3.join(minecraftDir, "mods"),
+    lensDir: path3.join(root, "lens"),
+    paperDir: path3.join(root, "paper"),
+    neoforgeDir: path3.join(root, "neoforge"),
+    instancesDir: path3.join(root, "instances")
   };
 }
 
 // packages/runtime/dist/download.js
 import crypto from "node:crypto";
 import fs from "node:fs";
-import fsp2 from "node:fs/promises";
-import path3 from "node:path";
+import fsp3 from "node:fs/promises";
+import path4 from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 var USER_AGENT = "Spyglass/0.1.0 (https://github.com/spyglass)";
@@ -1302,7 +1673,7 @@ async function fileHash(filePath, algo) {
 }
 async function verifyFile(filePath, expected) {
   try {
-    const stat = await fsp2.stat(filePath);
+    const stat = await fsp3.stat(filePath);
     if (!stat.isFile() || stat.size === 0)
       return false;
     if (expected?.sha256) {
@@ -1330,7 +1701,7 @@ async function downloadFile(opts) {
   if (await verifyFile(opts.dest, { sha1: opts.sha1, sha256: opts.sha256 })) {
     return { cached: true };
   }
-  await fsp2.mkdir(path3.dirname(opts.dest), { recursive: true });
+  await fsp3.mkdir(path4.dirname(opts.dest), { recursive: true });
   const tmpPath = `${opts.dest}.${process.pid}.${Date.now()}.tmp`;
   try {
     const res = await fetch(opts.url, {
@@ -1353,10 +1724,10 @@ async function downloadFile(opts) {
         throw new Error(`SHA1 mismatch for ${opts.url}: expected ${opts.sha1}, got ${actual}`);
       }
     }
-    await fsp2.rename(tmpPath, opts.dest);
+    await fsp3.rename(tmpPath, opts.dest);
     return { cached: false };
   } catch (err) {
-    await fsp2.rm(tmpPath, { force: true }).catch(() => {
+    await fsp3.rm(tmpPath, { force: true }).catch(() => {
     });
     throw err;
   }
@@ -1375,12 +1746,12 @@ async function runWithConcurrency(items, concurrency, worker) {
 }
 
 // packages/runtime/dist/java.js
-import { execFile as execFile2 } from "node:child_process";
+import { execFile as execFile3 } from "node:child_process";
 import fs2 from "node:fs";
-import fsp3 from "node:fs/promises";
-import path4 from "node:path";
-import { promisify as promisify2 } from "node:util";
-var execFileAsync2 = promisify2(execFile2);
+import fsp4 from "node:fs/promises";
+import path5 from "node:path";
+import { promisify as promisify3 } from "node:util";
+var execFileAsync3 = promisify3(execFile3);
 function parseJavaMajorVersion(output) {
   const match = output.match(/version\s+"([^"]+)"/i);
   if (!match)
@@ -1398,7 +1769,7 @@ function parseJavaMajorVersion(output) {
 }
 async function probeJava(executable, source) {
   try {
-    const { stdout, stderr } = await execFileAsync2(executable, ["-version"], {
+    const { stdout, stderr } = await execFileAsync3(executable, ["-version"], {
       timeout: 5e3
     });
     const combined = `${stdout}
@@ -1423,16 +1794,16 @@ function collectManagedJavaCandidates(javaDir, exeName) {
   for (const entry of fs2.readdirSync(javaDir, { withFileTypes: true })) {
     if (!entry.isDirectory())
       continue;
-    const base = path4.join(javaDir, entry.name);
-    out.push(path4.join(base, "bin", exeName));
-    out.push(path4.join(base, "Contents", "Home", "bin", exeName));
+    const base = path5.join(javaDir, entry.name);
+    out.push(path5.join(base, "bin", exeName));
+    out.push(path5.join(base, "Contents", "Home", "bin", exeName));
     try {
       for (const sub of fs2.readdirSync(base, { withFileTypes: true })) {
         if (!sub.isDirectory())
           continue;
-        const subDir = path4.join(base, sub.name);
-        out.push(path4.join(subDir, "bin", exeName));
-        out.push(path4.join(subDir, "Contents", "Home", "bin", exeName));
+        const subDir = path5.join(base, sub.name);
+        out.push(path5.join(subDir, "bin", exeName));
+        out.push(path5.join(subDir, "Contents", "Home", "bin", exeName));
       }
     } catch {
     }
@@ -1446,7 +1817,7 @@ async function findJavaRuntime(paths, minMajor = MIN_JAVA_MAJOR, maxMajor) {
     candidates.push({ exe: process.env.SPYGLASS_JAVA, source: "env" });
   }
   if (process.env.JAVA_HOME) {
-    candidates.push({ exe: path4.join(process.env.JAVA_HOME, "bin", exeName), source: "env" });
+    candidates.push({ exe: path5.join(process.env.JAVA_HOME, "bin", exeName), source: "env" });
   }
   for (const exe of collectManagedJavaCandidates(paths.javaDir, exeName)) {
     candidates.push({ exe, source: "managed" });
@@ -1461,7 +1832,7 @@ async function findJavaRuntime(paths, minMajor = MIN_JAVA_MAJOR, maxMajor) {
       if (fs2.existsSync(base)) {
         for (const entry of fs2.readdirSync(base, { withFileTypes: true })) {
           if (entry.isDirectory()) {
-            candidates.push({ exe: path4.join(base, entry.name, "bin", exeName), source: "system" });
+            candidates.push({ exe: path5.join(base, entry.name, "bin", exeName), source: "system" });
           }
         }
       }
@@ -1506,13 +1877,13 @@ async function ensureJavaRuntime(paths, minMajor = MIN_JAVA_MAJOR, maxMajor, pre
   const osName = adoptiumOs();
   const archName = adoptiumArch();
   const ext = process.platform === "win32" ? "zip" : "tar.gz";
-  const targetDir = path4.join(paths.javaDir, `temurin-${preferredMajor}`);
-  const archivePath = path4.join(paths.javaDir, `temurin-${preferredMajor}.${ext}`);
-  await fsp3.mkdir(targetDir, { recursive: true });
+  const targetDir = path5.join(paths.javaDir, `temurin-${preferredMajor}`);
+  const archivePath = path5.join(paths.javaDir, `temurin-${preferredMajor}.${ext}`);
+  await fsp4.mkdir(targetDir, { recursive: true });
   const url = `https://api.adoptium.net/v3/binary/latest/${preferredMajor}/ga/${osName}/${archName}/jdk/hotspot/normal/eclipse`;
   await downloadFile({ url, dest: archivePath });
-  await execFileAsync2("tar", ["-xf", archivePath, "-C", targetDir], { timeout: 12e4 });
-  await fsp3.rm(archivePath, { force: true });
+  await execFileAsync3("tar", ["-xf", archivePath, "-C", targetDir], { timeout: 12e4 });
+  await fsp4.rm(archivePath, { force: true });
   const provisioned = await findJavaRuntime(paths, minMajor, maxMajor);
   if (!provisioned) {
     throw new Error(`Provisioned Temurin JDK ${preferredMajor} into ${targetDir} but failed to locate a compatible java executable.`);
@@ -1521,8 +1892,8 @@ async function ensureJavaRuntime(paths, minMajor = MIN_JAVA_MAJOR, maxMajor, pre
 }
 
 // packages/runtime/dist/mojang.js
-import fsp4 from "node:fs/promises";
-import path5 from "node:path";
+import fsp5 from "node:fs/promises";
+import path6 from "node:path";
 var PISTON_MANIFEST_URL = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 var RESOURCES_BASE_URL = "https://resources.download.minecraft.net";
 function currentMojangOs() {
@@ -1568,10 +1939,10 @@ function evaluateRules(rules, features = {}) {
   return allowed;
 }
 async function fetchVersionManifest(paths, mcVersion = DEFAULT_MC_VERSION) {
-  const versionDir = path5.join(paths.versionsDir, mcVersion);
-  const manifestPath = path5.join(versionDir, `${mcVersion}.json`);
+  const versionDir = path6.join(paths.versionsDir, mcVersion);
+  const manifestPath = path6.join(versionDir, `${mcVersion}.json`);
   try {
-    const raw = await fsp4.readFile(manifestPath, "utf8");
+    const raw = await fsp5.readFile(manifestPath, "utf8");
     return JSON.parse(raw);
   } catch {
   }
@@ -1581,14 +1952,14 @@ async function fetchVersionManifest(paths, mcVersion = DEFAULT_MC_VERSION) {
     throw new Error(`Minecraft version "${mcVersion}" not found in Mojang manifest`);
   }
   await downloadFile({ url: entry.url, dest: manifestPath, sha1: entry.sha1 });
-  return JSON.parse(await fsp4.readFile(manifestPath, "utf8"));
+  return JSON.parse(await fsp5.readFile(manifestPath, "utf8"));
 }
 async function provisionMinecraftClient(paths, mcVersion = DEFAULT_MC_VERSION, onProgress, options) {
   onProgress?.({ stage: "manifest", completed: 0, total: 1, detail: `Fetching MC ${mcVersion}` });
   const manifest = await fetchVersionManifest(paths, mcVersion);
   onProgress?.({ stage: "manifest", completed: 1, total: 1 });
-  const versionDir = path5.join(paths.versionsDir, mcVersion);
-  const clientJar = path5.join(versionDir, `${mcVersion}.jar`);
+  const versionDir = path6.join(paths.versionsDir, mcVersion);
+  const clientJar = path6.join(versionDir, `${mcVersion}.jar`);
   onProgress?.({ stage: "client", completed: 0, total: 1, detail: "client.jar" });
   await downloadFile({
     url: manifest.downloads.client.url,
@@ -1601,29 +1972,29 @@ async function provisionMinecraftClient(paths, mcVersion = DEFAULT_MC_VERSION, o
   const libraryJars = [];
   await runWithConcurrency(activeLibs, 12, async (lib) => {
     const art = lib.downloads.artifact;
-    const dest = path5.join(paths.librariesDir, ...art.path.split("/"));
+    const dest = path6.join(paths.librariesDir, ...art.path.split("/"));
     await downloadFile({ url: art.url, dest, sha1: art.sha1 });
     libraryJars.push(dest);
     libsDone++;
     onProgress?.({ stage: "libraries", completed: libsDone, total: activeLibs.length });
   });
-  const assetIndexPath = path5.join(paths.assetsDir, "indexes", `${manifest.assetIndex.id}.json`);
+  const assetIndexPath = path6.join(paths.assetsDir, "indexes", `${manifest.assetIndex.id}.json`);
   await downloadFile({
     url: manifest.assetIndex.url,
     dest: assetIndexPath,
     sha1: manifest.assetIndex.sha1
   });
   if (!options?.skipAssets) {
-    const verifiedStampPath = path5.join(paths.assetsDir, "indexes", `${manifest.assetIndex.id}.verified`);
+    const verifiedStampPath = path6.join(paths.assetsDir, "indexes", `${manifest.assetIndex.id}.verified`);
     let alreadyVerified = false;
     try {
-      const stamp = (await fsp4.readFile(verifiedStampPath, "utf8")).trim();
+      const stamp = (await fsp5.readFile(verifiedStampPath, "utf8")).trim();
       alreadyVerified = stamp === manifest.assetIndex.sha1;
     } catch {
       alreadyVerified = false;
     }
     if (!alreadyVerified) {
-      const assetIndex = JSON.parse(await fsp4.readFile(assetIndexPath, "utf8"));
+      const assetIndex = JSON.parse(await fsp5.readFile(assetIndexPath, "utf8"));
       const uniqueHashes = /* @__PURE__ */ new Map();
       for (const obj of Object.values(assetIndex.objects)) {
         uniqueHashes.set(obj.hash, obj.hash.slice(0, 2));
@@ -1631,7 +2002,7 @@ async function provisionMinecraftClient(paths, mcVersion = DEFAULT_MC_VERSION, o
       const entries = [...uniqueHashes.entries()];
       let assetsDone = 0;
       await runWithConcurrency(entries, 16, async ([hash, prefix]) => {
-        const dest = path5.join(paths.assetsDir, "objects", prefix, hash);
+        const dest = path6.join(paths.assetsDir, "objects", prefix, hash);
         await downloadFile({
           url: `${RESOURCES_BASE_URL}/${prefix}/${hash}`,
           dest,
@@ -1642,12 +2013,12 @@ async function provisionMinecraftClient(paths, mcVersion = DEFAULT_MC_VERSION, o
           onProgress?.({ stage: "assets", completed: assetsDone, total: entries.length });
         }
       });
-      await fsp4.writeFile(verifiedStampPath, `${manifest.assetIndex.sha1}
+      await fsp5.writeFile(verifiedStampPath, `${manifest.assetIndex.sha1}
 `, "utf8");
     }
   }
-  const nativesDir = path5.join(paths.nativesDir, mcVersion);
-  await fsp4.mkdir(nativesDir, { recursive: true });
+  const nativesDir = path6.join(paths.nativesDir, mcVersion);
+  await fsp5.mkdir(nativesDir, { recursive: true });
   return {
     version: mcVersion,
     manifest,
@@ -1660,8 +2031,8 @@ async function provisionMinecraftClient(paths, mcVersion = DEFAULT_MC_VERSION, o
 }
 
 // packages/runtime/dist/fabric.js
-import fsp5 from "node:fs/promises";
-import path6 from "node:path";
+import fsp6 from "node:fs/promises";
+import path7 from "node:path";
 var FABRIC_META_BASE = "https://meta.fabricmc.net/v2";
 var MODRINTH_API_BASE = "https://api.modrinth.com/v2";
 function mavenCoordToPath(coord) {
@@ -1682,21 +2053,21 @@ async function provisionFabric(paths, mcVersion = DEFAULT_MC_VERSION, preferredL
     }
     loaderVersion = chosen.loader.version;
   }
-  const profileDir = path6.join(paths.versionsDir, `fabric-${loaderVersion}-${mcVersion}`);
-  const profilePath = path6.join(profileDir, "profile.json");
+  const profileDir = path7.join(paths.versionsDir, `fabric-${loaderVersion}-${mcVersion}`);
+  const profilePath = path7.join(profileDir, "profile.json");
   let profile;
   try {
-    profile = JSON.parse(await fsp5.readFile(profilePath, "utf8"));
+    profile = JSON.parse(await fsp6.readFile(profilePath, "utf8"));
   } catch {
     profile = await fetchJson(`${FABRIC_META_BASE}/versions/loader/${encodeURIComponent(mcVersion)}/${encodeURIComponent(loaderVersion)}/profile/json`);
-    await fsp5.mkdir(profileDir, { recursive: true });
-    await fsp5.writeFile(profilePath, JSON.stringify(profile, null, 2), "utf8");
+    await fsp6.mkdir(profileDir, { recursive: true });
+    await fsp6.writeFile(profilePath, JSON.stringify(profile, null, 2), "utf8");
   }
   const libraryJars = [];
   await runWithConcurrency(profile.libraries, 8, async (lib) => {
     const relPath = mavenCoordToPath(lib.name);
     const baseUrl = (lib.url ?? "https://maven.fabricmc.net/").replace(/\/?$/, "/");
-    const dest = path6.join(paths.librariesDir, ...relPath.split("/"));
+    const dest = path7.join(paths.librariesDir, ...relPath.split("/"));
     await downloadFile({
       url: `${baseUrl}${relPath}`,
       dest,
@@ -1705,15 +2076,15 @@ async function provisionFabric(paths, mcVersion = DEFAULT_MC_VERSION, preferredL
     });
     libraryJars.push(dest);
   });
-  const modCacheDir = path6.join(paths.modsCacheDir, mcVersion);
-  await fsp5.mkdir(modCacheDir, { recursive: true });
-  const metaPath = path6.join(modCacheDir, "fabric-api.meta.json");
+  const modCacheDir = path7.join(paths.modsCacheDir, mcVersion);
+  await fsp6.mkdir(modCacheDir, { recursive: true });
+  const metaPath = path7.join(modCacheDir, "fabric-api.meta.json");
   let fabricApiJar;
   let fabricApiVersion;
   try {
-    const cached = JSON.parse(await fsp5.readFile(metaPath, "utf8"));
-    const candidate = path6.join(modCacheDir, cached.file);
-    await fsp5.access(candidate);
+    const cached = JSON.parse(await fsp6.readFile(metaPath, "utf8"));
+    const candidate = path7.join(modCacheDir, cached.file);
+    await fsp6.access(candidate);
     fabricApiJar = candidate;
     fabricApiVersion = cached.version;
   } catch {
@@ -1723,14 +2094,14 @@ async function provisionFabric(paths, mcVersion = DEFAULT_MC_VERSION, preferredL
       throw new Error(`No Fabric API build found on Modrinth for Minecraft ${mcVersion}`);
     }
     const file = latest.files.find((f) => f.primary) ?? latest.files[0];
-    fabricApiJar = path6.join(modCacheDir, file.filename);
+    fabricApiJar = path7.join(modCacheDir, file.filename);
     fabricApiVersion = latest.version_number;
     await downloadFile({
       url: file.url,
       dest: fabricApiJar,
       sha1: file.hashes?.sha1
     });
-    await fsp5.writeFile(metaPath, JSON.stringify({ version: fabricApiVersion, file: file.filename, sha1: file.hashes?.sha1 }, null, 2), "utf8");
+    await fsp6.writeFile(metaPath, JSON.stringify({ version: fabricApiVersion, file: file.filename, sha1: file.hashes?.sha1 }, null, 2), "utf8");
   }
   return {
     mcVersion,
@@ -1745,8 +2116,8 @@ async function provisionFabric(paths, mcVersion = DEFAULT_MC_VERSION, preferredL
 // packages/runtime/dist/neoforge.js
 import { spawn } from "node:child_process";
 import fs3 from "node:fs";
-import fsp6 from "node:fs/promises";
-import path7 from "node:path";
+import fsp7 from "node:fs/promises";
+import path8 from "node:path";
 var NEOFORGE_MAVEN_BASE = "https://maven.neoforged.net/releases";
 function parseNeoForgeVersionsFromMetadata(xml, mcVersion) {
   const versions = [];
@@ -1834,14 +2205,14 @@ ${logs.slice(-25).join("\n")}`));
   });
 }
 async function provisionNeoForge(paths, java, mcVersion = DEFAULT_MC_VERSION, preferredVersion) {
-  const nfCacheDir = path7.join(paths.neoforgeDir, mcVersion);
-  await fsp6.mkdir(nfCacheDir, { recursive: true });
-  const latestMetaPath = path7.join(nfCacheDir, "latest.json");
+  const nfCacheDir = path8.join(paths.neoforgeDir, mcVersion);
+  await fsp7.mkdir(nfCacheDir, { recursive: true });
+  const latestMetaPath = path8.join(nfCacheDir, "latest.json");
   let neoForgeVersion = preferredVersion;
   if (!neoForgeVersion) {
     try {
-      const cached = JSON.parse(await fsp6.readFile(latestMetaPath, "utf8"));
-      const expectedProfile = path7.join(paths.versionsDir, `neoforge-${cached.version}`, `neoforge-${cached.version}.json`);
+      const cached = JSON.parse(await fsp7.readFile(latestMetaPath, "utf8"));
+      const expectedProfile = path8.join(paths.versionsDir, `neoforge-${cached.version}`, `neoforge-${cached.version}.json`);
       if (fs3.existsSync(expectedProfile)) {
         neoForgeVersion = cached.version;
       }
@@ -1852,29 +2223,29 @@ async function provisionNeoForge(paths, java, mcVersion = DEFAULT_MC_VERSION, pr
     neoForgeVersion = await fetchLatestNeoForgeVersion(mcVersion);
   }
   const profileId = `neoforge-${neoForgeVersion}`;
-  const profilePath = path7.join(paths.versionsDir, profileId, `${profileId}.json`);
+  const profilePath = path8.join(paths.versionsDir, profileId, `${profileId}.json`);
   if (!fs3.existsSync(profilePath)) {
-    const installerJar = path7.join(nfCacheDir, `neoforge-${neoForgeVersion}-installer.jar`);
+    const installerJar = path8.join(nfCacheDir, `neoforge-${neoForgeVersion}-installer.jar`);
     const installerUrl = `${NEOFORGE_MAVEN_BASE}/net/neoforged/neoforge/${neoForgeVersion}/neoforge-${neoForgeVersion}-installer.jar`;
     await downloadFile({ url: installerUrl, dest: installerJar });
-    await fsp6.mkdir(paths.minecraftDir, { recursive: true });
-    const launcherProfilesPath = path7.join(paths.minecraftDir, "launcher_profiles.json");
+    await fsp7.mkdir(paths.minecraftDir, { recursive: true });
+    const launcherProfilesPath = path8.join(paths.minecraftDir, "launcher_profiles.json");
     if (!fs3.existsSync(launcherProfilesPath)) {
-      await fsp6.writeFile(launcherProfilesPath, JSON.stringify({ profiles: {} }, null, 2), "utf8");
+      await fsp7.writeFile(launcherProfilesPath, JSON.stringify({ profiles: {} }, null, 2), "utf8");
     }
     await runInstaller(java.executable, installerJar, paths.minecraftDir, nfCacheDir);
     if (!fs3.existsSync(profilePath)) {
       throw new Error(`NeoForge installer completed but ${profilePath} was not created`);
     }
   }
-  await fsp6.writeFile(latestMetaPath, JSON.stringify({ version: neoForgeVersion, profileId }, null, 2), "utf8");
-  const profile = JSON.parse(await fsp6.readFile(profilePath, "utf8"));
+  await fsp7.writeFile(latestMetaPath, JSON.stringify({ version: neoForgeVersion, profileId }, null, 2), "utf8");
+  const profile = JSON.parse(await fsp7.readFile(profilePath, "utf8"));
   const libraryJars = [];
   for (const lib of profile.libraries) {
     if (!evaluateRules(lib.rules))
       continue;
     const relPath = lib.downloads?.artifact?.path ?? mavenCoordToPath(lib.name);
-    const dest = path7.join(paths.librariesDir, ...relPath.split("/"));
+    const dest = path8.join(paths.librariesDir, ...relPath.split("/"));
     if (!fs3.existsSync(dest) && lib.downloads?.artifact?.url) {
       await downloadFile({
         url: lib.downloads.artifact.url,
@@ -1888,7 +2259,7 @@ async function provisionNeoForge(paths, java, mcVersion = DEFAULT_MC_VERSION, pr
   }
   const vars = {
     library_directory: paths.librariesDir,
-    classpath_separator: path7.delimiter,
+    classpath_separator: path8.delimiter,
     version_name: profile.id
   };
   const jvmArgs = resolveNeoForgeArgs(profile.arguments?.jvm, vars);
@@ -1904,16 +2275,16 @@ async function provisionNeoForge(paths, java, mcVersion = DEFAULT_MC_VERSION, pr
 }
 
 // packages/runtime/dist/paper.js
-import fsp7 from "node:fs/promises";
-import path8 from "node:path";
+import fsp8 from "node:fs/promises";
+import path9 from "node:path";
 var PAPER_FILL_V3 = "https://fill.papermc.io/v3";
 async function provisionPaperServer(paths, mcVersion = DEFAULT_MC_VERSION, options) {
-  const dir = path8.join(paths.paperDir, mcVersion);
-  const metaPath = path8.join(dir, "latest.json");
+  const dir = path9.join(paths.paperDir, mcVersion);
+  const metaPath = path9.join(dir, "latest.json");
   if (!options?.forceRefresh) {
     try {
-      const cached = JSON.parse(await fsp7.readFile(metaPath, "utf8"));
-      await fsp7.access(cached.jarPath);
+      const cached = JSON.parse(await fsp8.readFile(metaPath, "utf8"));
+      await fsp8.access(cached.jarPath);
       return cached;
     } catch {
     }
@@ -1924,7 +2295,7 @@ async function provisionPaperServer(paths, mcVersion = DEFAULT_MC_VERSION, optio
     throw new Error(`No downloadable Paper build found for Minecraft ${mcVersion}`);
   }
   const dl = chosen.downloads["server:default"];
-  const jarPath = path8.join(dir, dl.name);
+  const jarPath = path9.join(dir, dl.name);
   await downloadFile({
     url: dl.url,
     dest: jarPath,
@@ -1936,8 +2307,8 @@ async function provisionPaperServer(paths, mcVersion = DEFAULT_MC_VERSION, optio
     jarPath,
     sha256: dl.checksums?.sha256
   };
-  await fsp7.mkdir(dir, { recursive: true });
-  await fsp7.writeFile(metaPath, JSON.stringify(result, null, 2), "utf8");
+  await fsp8.mkdir(dir, { recursive: true });
+  await fsp8.writeFile(metaPath, JSON.stringify(result, null, 2), "utf8");
   return result;
 }
 
@@ -2094,8 +2465,8 @@ var LensRpcClient = class extends EventEmitter {
 
 // packages/runtime/dist/lens-jar.js
 import fs4 from "node:fs";
-import fsp8 from "node:fs/promises";
-import path9 from "node:path";
+import fsp9 from "node:fs/promises";
+import path10 from "node:path";
 import { fileURLToPath } from "node:url";
 function getCanonicalLensAssetName(loader, mcVersion = DEFAULT_MC_VERSION) {
   const target = resolveLensTargetVersion(mcVersion);
@@ -2105,23 +2476,23 @@ function findNewestBuiltJar(libsDir, prefix) {
   if (!fs4.existsSync(libsDir))
     return null;
   const entries = fs4.readdirSync(libsDir).filter((f) => f.startsWith(prefix) && f.endsWith(".jar") && !f.endsWith("-sources.jar") && !f.endsWith("-javadoc.jar") && !f.endsWith("-dev.jar")).map((f) => {
-    const full = path9.join(libsDir, f);
+    const full = path10.join(libsDir, f);
     return { full, mtimeMs: fs4.statSync(full).mtimeMs };
   }).sort((a, b) => b.mtimeMs - a.mtimeMs);
   return entries[0]?.full ?? null;
 }
 function findLocalLensJar(loader, mcVersion = DEFAULT_MC_VERSION) {
-  const here = path9.dirname(fileURLToPath(import.meta.url));
+  const here = path10.dirname(fileURLToPath(import.meta.url));
   const target = resolveLensTargetVersion(mcVersion);
   const isDefaultLine = target === DEFAULT_MC_VERSION || target.startsWith("26.");
   const versionSuffix = isDefaultLine ? "" : `-${target}`;
   const modDir = loader === "neoforge" ? `mods/lens-neoforge${versionSuffix}/build/libs` : `mods/lens${versionSuffix}/build/libs`;
   const prefix = loader === "neoforge" ? `spyglass-lens-neoforge${versionSuffix}-` : `spyglass-lens${versionSuffix}-`;
   const candidateDirs = [
-    path9.resolve(here, `../../../${modDir}`),
-    path9.resolve(here, `../../${modDir}`),
-    path9.resolve(here, `../${modDir}`),
-    path9.resolve(process.cwd(), modDir)
+    path10.resolve(here, `../../../${modDir}`),
+    path10.resolve(here, `../../${modDir}`),
+    path10.resolve(here, `../${modDir}`),
+    path10.resolve(process.cwd(), modDir)
   ];
   const seen = /* @__PURE__ */ new Set();
   for (const dir of candidateDirs) {
@@ -2137,13 +2508,13 @@ function findLocalLensJar(loader, mcVersion = DEFAULT_MC_VERSION) {
 function findCachedLensJar(paths, loader, mcVersion = DEFAULT_MC_VERSION, releaseTag) {
   const assetName = getCanonicalLensAssetName(loader, mcVersion);
   if (releaseTag && releaseTag !== "latest") {
-    const direct = path9.join(paths.lensDir, releaseTag, assetName);
+    const direct = path10.join(paths.lensDir, releaseTag, assetName);
     if (fs4.existsSync(direct) && fs4.statSync(direct).size > 0) {
       return { jarPath: direct, releaseTag };
     }
     return null;
   }
-  const pointerPath = path9.join(paths.lensDir, "latest.json");
+  const pointerPath = path10.join(paths.lensDir, "latest.json");
   if (fs4.existsSync(pointerPath)) {
     try {
       const pointer = JSON.parse(fs4.readFileSync(pointerPath, "utf8"));
@@ -2157,7 +2528,7 @@ function findCachedLensJar(paths, loader, mcVersion = DEFAULT_MC_VERSION, releas
   if (fs4.existsSync(paths.lensDir)) {
     const subdirs = fs4.readdirSync(paths.lensDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort().reverse();
     for (const dir of subdirs) {
-      const candidate = path9.join(paths.lensDir, dir, assetName);
+      const candidate = path10.join(paths.lensDir, dir, assetName);
       if (fs4.existsSync(candidate) && fs4.statSync(candidate).size > 0) {
         return { jarPath: candidate, releaseTag: dir };
       }
@@ -2168,14 +2539,14 @@ function findCachedLensJar(paths, loader, mcVersion = DEFAULT_MC_VERSION, releas
 async function ensureLensJar(paths, loader = "fabric", mcVersion = DEFAULT_MC_VERSION, options) {
   const assetName = getCanonicalLensAssetName(loader, mcVersion);
   if (options?.overridePath) {
-    const resolved = path9.resolve(options.overridePath);
-    await fsp8.access(resolved);
+    const resolved = path10.resolve(options.overridePath);
+    await fsp9.access(resolved);
     return { jarPath: resolved, source: "override", assetName };
   }
   const envKey = loader === "neoforge" ? "SPYGLASS_NEOFORGE_LENS_JAR" : "SPYGLASS_LENS_JAR";
   const envPath = process.env[envKey];
   if (envPath && fs4.existsSync(envPath)) {
-    return { jarPath: path9.resolve(envPath), source: "env", assetName };
+    return { jarPath: path10.resolve(envPath), source: "env", assetName };
   }
   const preferRelease = Boolean(options?.preferRelease || process.env.SPYGLASS_PREFER_RELEASE === "1");
   if (!preferRelease) {
@@ -2221,13 +2592,13 @@ async function ensureLensJar(paths, loader = "fabric", mcVersion = DEFAULT_MC_VE
     } catch {
     }
   }
-  const dest = path9.join(paths.lensDir, release.tag_name, assetName);
+  const dest = path10.join(paths.lensDir, release.tag_name, assetName);
   const dl = await downloadFile({
     url: jarAsset.browser_download_url,
     dest,
     sha256: expectedSha256
   });
-  const pointerPath = path9.join(paths.lensDir, "latest.json");
+  const pointerPath = path10.join(paths.lensDir, "latest.json");
   let pointer = {
     tag: release.tag_name,
     repo,
@@ -2245,8 +2616,8 @@ async function ensureLensJar(paths, loader = "fabric", mcVersion = DEFAULT_MC_VE
   }
   pointer.assets[assetName] = { path: dest, sha256: expectedSha256 };
   pointer.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-  await fsp8.mkdir(path9.dirname(pointerPath), { recursive: true });
-  await fsp8.writeFile(pointerPath, JSON.stringify(pointer, null, 2), "utf8");
+  await fsp9.mkdir(path10.dirname(pointerPath), { recursive: true });
+  await fsp9.writeFile(pointerPath, JSON.stringify(pointer, null, 2), "utf8");
   return {
     jarPath: dest,
     source: dl.cached ? "release_cache" : "release_download",
@@ -2258,9 +2629,9 @@ async function ensureLensJar(paths, loader = "fabric", mcVersion = DEFAULT_MC_VE
 // packages/runtime/dist/client-launcher.js
 import { spawn as spawn2 } from "node:child_process";
 import crypto3 from "node:crypto";
-import fsp9 from "node:fs/promises";
+import fsp10 from "node:fs/promises";
 import net from "node:net";
-import path10 from "node:path";
+import path11 from "node:path";
 function offlinePlayerUuid(username) {
   const hash = crypto3.createHash("md5").update(`OfflinePlayer:${username}`, "utf8").digest();
   hash[6] = hash[6] & 15 | 48;
@@ -2286,7 +2657,7 @@ async function findFreePort() {
   });
 }
 function libraryArtifactKey(jarPath, librariesDir) {
-  const rel = path10.relative(librariesDir, jarPath).replaceAll("\\", "/");
+  const rel = path11.relative(librariesDir, jarPath).replaceAll("\\", "/");
   if (rel.startsWith(".."))
     return null;
   const parts = rel.split("/");
@@ -2350,15 +2721,15 @@ function buildIrisProperties(shaderPackName) {
   ].join("\n") + "\n";
 }
 async function syncFileOrDir(src, dest) {
-  const srcStat = await fsp9.stat(src);
+  const srcStat = await fsp10.stat(src);
   if (srcStat.isDirectory()) {
-    await fsp9.rm(dest, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
-    await fsp9.cp(src, dest, { recursive: true, force: true });
+    await fsp10.rm(dest, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    await fsp10.cp(src, dest, { recursive: true, force: true });
     return;
   }
   let needsCopy = true;
   try {
-    const destStat = await fsp9.stat(dest);
+    const destStat = await fsp10.stat(dest);
     if (!destStat.isDirectory() && srcStat.size === destStat.size && destStat.mtimeMs >= srcStat.mtimeMs) {
       needsCopy = false;
     }
@@ -2366,7 +2737,7 @@ async function syncFileOrDir(src, dest) {
     needsCopy = true;
   }
   if (needsCopy) {
-    await fsp9.copyFile(src, dest);
+    await fsp10.copyFile(src, dest);
   }
 }
 var DEFAULT_OPTIONS_TXT = [
@@ -2409,7 +2780,7 @@ var ManagedMinecraftClient = class _ManagedMinecraftClient {
     }
     const rpcPort = opts.rpcPort ?? await findFreePort();
     const instanceName = opts.instanceName ?? `verify-${loader}-${opts.minecraft.version}`;
-    const gameDir = path10.join(opts.paths.instancesDir, instanceName);
+    const gameDir = path11.join(opts.paths.instancesDir, instanceName);
     return new _ManagedMinecraftClient(opts, loader, rpcPort, gameDir);
   }
   get recentLogs() {
@@ -2422,24 +2793,24 @@ var ManagedMinecraftClient = class _ManagedMinecraftClient {
     return this.proc !== null && this.proc.exitCode === null;
   }
   async prepareInstance() {
-    const modsDir = path10.join(this.gameDir, "mods");
-    await fsp9.mkdir(modsDir, { recursive: true });
+    const modsDir = path11.join(this.gameDir, "mods");
+    await fsp10.mkdir(modsDir, { recursive: true });
     const modSources = [];
     if (this.loader === "fabric" && this.opts.fabric) {
       modSources.push(this.opts.fabric.fabricApiJar);
     }
     modSources.push(this.opts.lensModJar, ...this.opts.extraModJars ?? []);
-    const desiredNames = new Set(modSources.map((s) => path10.basename(s)));
-    for (const entry of await fsp9.readdir(modsDir)) {
+    const desiredNames = new Set(modSources.map((s) => path11.basename(s)));
+    for (const entry of await fsp10.readdir(modsDir)) {
       if (entry.endsWith(".jar") && !desiredNames.has(entry)) {
-        await fsp9.rm(path10.join(modsDir, entry), { force: true, maxRetries: 20, retryDelay: 250 });
+        await fsp10.rm(path11.join(modsDir, entry), { force: true, maxRetries: 20, retryDelay: 250 });
       }
     }
     for (const src of modSources) {
-      const dest = path10.join(modsDir, path10.basename(src));
+      const dest = path11.join(modsDir, path11.basename(src));
       let needsCopy = true;
       try {
-        const [srcStat, destStat] = await Promise.all([fsp9.stat(src), fsp9.stat(dest)]);
+        const [srcStat, destStat] = await Promise.all([fsp10.stat(src), fsp10.stat(dest)]);
         if (srcStat.size === destStat.size && destStat.mtimeMs >= srcStat.mtimeMs) {
           needsCopy = false;
         }
@@ -2447,40 +2818,40 @@ var ManagedMinecraftClient = class _ManagedMinecraftClient {
         needsCopy = true;
       }
       if (needsCopy) {
-        await fsp9.copyFile(src, dest);
+        await fsp10.copyFile(src, dest);
       }
     }
-    const optionsPath = path10.join(this.gameDir, "options.txt");
+    const optionsPath = path11.join(this.gameDir, "options.txt");
     let optionsContent;
     try {
-      optionsContent = await fsp9.readFile(optionsPath, "utf8");
+      optionsContent = await fsp10.readFile(optionsPath, "utf8");
     } catch {
       optionsContent = DEFAULT_OPTIONS_TXT;
     }
     const mountedPackNames = [];
     if (this.opts.resourcePacks && this.opts.resourcePacks.length > 0) {
-      const rpDir = path10.join(this.gameDir, "resourcepacks");
-      await fsp9.mkdir(rpDir, { recursive: true });
+      const rpDir = path11.join(this.gameDir, "resourcepacks");
+      await fsp10.mkdir(rpDir, { recursive: true });
       for (const rp of this.opts.resourcePacks) {
-        const name = path10.basename(rp);
-        await syncFileOrDir(rp, path10.join(rpDir, name));
+        const name = path11.basename(rp);
+        await syncFileOrDir(rp, path11.join(rpDir, name));
         mountedPackNames.push(name);
       }
     }
     const updatedOptions = patchOptionsTxtResourcePacks(optionsContent, mountedPackNames);
-    await fsp9.writeFile(optionsPath, updatedOptions, "utf8");
-    const irisConfigPath = path10.join(this.gameDir, "config", "iris.properties");
+    await fsp10.writeFile(optionsPath, updatedOptions, "utf8");
+    const irisConfigPath = path11.join(this.gameDir, "config", "iris.properties");
     if (this.opts.shaderPack) {
-      const spDir = path10.join(this.gameDir, "shaderpacks");
-      await fsp9.mkdir(spDir, { recursive: true });
-      const spName = path10.basename(this.opts.shaderPack);
-      await syncFileOrDir(this.opts.shaderPack, path10.join(spDir, spName));
-      await fsp9.mkdir(path10.dirname(irisConfigPath), { recursive: true });
-      await fsp9.writeFile(irisConfigPath, buildIrisProperties(spName), "utf8");
+      const spDir = path11.join(this.gameDir, "shaderpacks");
+      await fsp10.mkdir(spDir, { recursive: true });
+      const spName = path11.basename(this.opts.shaderPack);
+      await syncFileOrDir(this.opts.shaderPack, path11.join(spDir, spName));
+      await fsp10.mkdir(path11.dirname(irisConfigPath), { recursive: true });
+      await fsp10.writeFile(irisConfigPath, buildIrisProperties(spName), "utf8");
     } else {
       try {
-        await fsp9.access(irisConfigPath);
-        await fsp9.writeFile(irisConfigPath, buildIrisProperties(null), "utf8");
+        await fsp10.access(irisConfigPath);
+        await fsp10.writeFile(irisConfigPath, buildIrisProperties(null), "utf8");
       } catch {
       }
     }
@@ -2506,10 +2877,10 @@ var ManagedMinecraftClient = class _ManagedMinecraftClient {
       `--enable-native-access=ALL-UNNAMED`,
       `--add-exports`,
       `java.base/jdk.internal.misc=ALL-UNNAMED`,
-      `-Djava.library.path=${path10.join(nativesDir, "java")}`,
-      `-Djna.tmpdir=${path10.join(nativesDir, "jna")}`,
-      `-Dorg.lwjgl.system.SharedLibraryExtractPath=${path10.join(nativesDir, "lwjgl")}`,
-      `-Dio.netty.native.workdir=${path10.join(nativesDir, "netty")}`,
+      `-Djava.library.path=${path11.join(nativesDir, "java")}`,
+      `-Djna.tmpdir=${path11.join(nativesDir, "jna")}`,
+      `-Dorg.lwjgl.system.SharedLibraryExtractPath=${path11.join(nativesDir, "lwjgl")}`,
+      `-Dio.netty.native.workdir=${path11.join(nativesDir, "netty")}`,
       `-Dminecraft.launcher.brand=Spyglass`,
       `-Dminecraft.launcher.version=0.2.0`,
       `-Dspyglass.rpc.port=${this.rpcPort}`,
@@ -2567,7 +2938,7 @@ var ManagedMinecraftClient = class _ManagedMinecraftClient {
     const fullArgs = [
       ...jvmArgs,
       "-cp",
-      classpath.join(path10.delimiter),
+      classpath.join(path11.delimiter),
       mainClass,
       ...gameArgs
     ];
@@ -2625,27 +2996,27 @@ ${this.logs.slice(-20).join("\n")}`));
 };
 
 // packages/runtime/dist/showcase-mods.js
-import fsp10 from "node:fs/promises";
-import path11 from "node:path";
+import fsp11 from "node:fs/promises";
+import path12 from "node:path";
 var MODRINTH_API_BASE2 = "https://api.modrinth.com/v2";
 var SODIUM_PROJECT_ID = "AANobbMI";
 async function downloadModrinthVersion(slug, chosen, destDir) {
   const file = chosen.files.find((f) => f.primary) ?? chosen.files[0];
-  const jarPath = path11.join(destDir, file.filename);
+  const jarPath = path12.join(destDir, file.filename);
   await downloadFile({ url: file.url, dest: jarPath, sha1: file.hashes?.sha1 });
-  const metaPath = path11.join(destDir, `${slug}.meta.json`);
-  await fsp10.writeFile(metaPath, JSON.stringify({ id: chosen.id, version: chosen.version_number, file: file.filename }, null, 2), "utf8");
+  const metaPath = path12.join(destDir, `${slug}.meta.json`);
+  await fsp11.writeFile(metaPath, JSON.stringify({ id: chosen.id, version: chosen.version_number, file: file.filename }, null, 2), "utf8");
   return { jarPath, version: chosen.version_number, versionId: chosen.id };
 }
 async function readCachedMod(slug, destDir, expectedVersionId) {
-  const metaPath = path11.join(destDir, `${slug}.meta.json`);
+  const metaPath = path12.join(destDir, `${slug}.meta.json`);
   try {
-    const cached = JSON.parse(await fsp10.readFile(metaPath, "utf8"));
+    const cached = JSON.parse(await fsp11.readFile(metaPath, "utf8"));
     if (expectedVersionId && cached.id !== expectedVersionId) {
       return null;
     }
-    const candidate = path11.join(destDir, cached.file);
-    await fsp10.access(candidate);
+    const candidate = path12.join(destDir, cached.file);
+    await fsp11.access(candidate);
     return { jarPath: candidate, version: cached.version, versionId: cached.id };
   } catch {
     return null;
@@ -2655,8 +3026,8 @@ async function fetchModrinthVersions(slug, mcVersion, loader) {
   return fetchJson(`${MODRINTH_API_BASE2}/project/${slug}/version?game_versions=${encodeURIComponent(JSON.stringify([mcVersion]))}&loaders=${encodeURIComponent(JSON.stringify([loader]))}`);
 }
 async function provisionShowcaseMods(paths, mcVersion = DEFAULT_MC_VERSION, loader = "fabric") {
-  const destDir = path11.join(paths.modsCacheDir, `${mcVersion}-${loader}-showcase`);
-  await fsp10.mkdir(destDir, { recursive: true });
+  const destDir = path12.join(paths.modsCacheDir, `${mcVersion}-${loader}-showcase`);
+  await fsp11.mkdir(destDir, { recursive: true });
   const warnings = [];
   let irisJar = null;
   let sodiumJar = null;
@@ -2708,13 +3079,13 @@ async function resolveShaderPack(paths, spec, mcVersion = DEFAULT_MC_VERSION, ba
     if (!slug) {
       throw new Error(`Invalid shaderPack specifier: "${spec}"`);
     }
-    const cacheDir = path11.join(paths.modsCacheDir, "shaderpacks");
-    await fsp10.mkdir(cacheDir, { recursive: true });
-    const metaPath = path11.join(cacheDir, `${slug}.meta.json`);
+    const cacheDir = path12.join(paths.modsCacheDir, "shaderpacks");
+    await fsp11.mkdir(cacheDir, { recursive: true });
+    const metaPath = path12.join(cacheDir, `${slug}.meta.json`);
     try {
-      const cached = JSON.parse(await fsp10.readFile(metaPath, "utf8"));
-      const candidate = path11.join(cacheDir, cached.file);
-      await fsp10.access(candidate);
+      const cached = JSON.parse(await fsp11.readFile(metaPath, "utf8"));
+      const candidate = path12.join(cacheDir, cached.file);
+      await fsp11.access(candidate);
       return { name: cached.file, path: candidate, source: "modrinth" };
     } catch {
     }
@@ -2724,28 +3095,28 @@ async function resolveShaderPack(paths, spec, mcVersion = DEFAULT_MC_VERSION, ba
       throw new Error(`No Iris shaderpack found on Modrinth for slug "${slug}"`);
     }
     const file = chosen.files.find((f) => f.primary) ?? chosen.files[0];
-    const dest = path11.join(cacheDir, file.filename);
+    const dest = path12.join(cacheDir, file.filename);
     await downloadFile({ url: file.url, dest, sha1: file.hashes?.sha1 });
-    await fsp10.writeFile(metaPath, JSON.stringify({ id: chosen.id, version: chosen.version_number, file: file.filename }, null, 2), "utf8");
+    await fsp11.writeFile(metaPath, JSON.stringify({ id: chosen.id, version: chosen.version_number, file: file.filename }, null, 2), "utf8");
     return { name: file.filename, path: dest, source: "modrinth" };
   }
-  const resolved = path11.isAbsolute(spec) ? spec : path11.resolve(baseDir, spec);
-  await fsp10.access(resolved);
-  return { name: path11.basename(resolved), path: resolved, source: "local" };
+  const resolved = path12.isAbsolute(spec) ? spec : path12.resolve(baseDir, spec);
+  await fsp11.access(resolved);
+  return { name: path12.basename(resolved), path: resolved, source: "local" };
 }
 
 // packages/runtime/dist/doctor.js
 import fs5 from "node:fs";
-import path12 from "node:path";
+import path13 from "node:path";
 async function runDoctor(options) {
   const mcVersion = options?.mcVersion ?? DEFAULT_MC_VERSION;
   const javaRange = getJavaVersionRange(mcVersion);
   const paths = getSpyglassPaths(options?.cacheRoot);
   const java = await findJavaRuntime(paths, javaRange.minMajor, javaRange.maxMajor);
-  const mcJar = path12.join(paths.versionsDir, mcVersion, `${mcVersion}.jar`);
-  const fabricMeta = path12.join(paths.modsCacheDir, mcVersion, "fabric-api.meta.json");
-  const neoforgeMeta = path12.join(paths.neoforgeDir, mcVersion, "latest.json");
-  const paperMeta = path12.join(paths.paperDir, mcVersion, "latest.json");
+  const mcJar = path13.join(paths.versionsDir, mcVersion, `${mcVersion}.jar`);
+  const fabricMeta = path13.join(paths.modsCacheDir, mcVersion, "fabric-api.meta.json");
+  const neoforgeMeta = path13.join(paths.neoforgeDir, mcVersion, "latest.json");
+  const paperMeta = path13.join(paths.paperDir, mcVersion, "latest.json");
   const issues = [];
   if (!java) {
     const label = javaRange.maxMajor ? `Java ${javaRange.minMajor}\u2013${javaRange.maxMajor}` : `Java ${javaRange.minMajor}+`;
@@ -2840,8 +3211,8 @@ function parseServerLogLine(raw) {
 // packages/server/dist/paper-server.js
 import { spawn as spawn3 } from "node:child_process";
 import { EventEmitter as EventEmitter2 } from "node:events";
-import fsp11 from "node:fs/promises";
-import path13 from "node:path";
+import fsp12 from "node:fs/promises";
+import path14 from "node:path";
 var ManagedPaperServer = class _ManagedPaperServer extends EventEmitter2 {
   opts;
   port;
@@ -2855,7 +3226,7 @@ var ManagedPaperServer = class _ManagedPaperServer extends EventEmitter2 {
     super();
     this.opts = opts;
     this.port = port;
-    this.workDir = path13.resolve(opts.workDir);
+    this.workDir = path14.resolve(opts.workDir);
     this.pluginJars = [...opts.pluginJars ?? []];
   }
   static async create(opts) {
@@ -2881,8 +3252,8 @@ var ManagedPaperServer = class _ManagedPaperServer extends EventEmitter2 {
     this.errors.length = 0;
   }
   async prepareWorkspace() {
-    await fsp11.mkdir(this.workDir, { recursive: true });
-    await fsp11.writeFile(path13.join(this.workDir, "eula.txt"), "eula=true\n", "utf8");
+    await fsp12.mkdir(this.workDir, { recursive: true });
+    await fsp12.writeFile(path14.join(this.workDir, "eula.txt"), "eula=true\n", "utf8");
     const serverProps = [
       "online-mode=false",
       "enforce-secure-profile=false",
@@ -2906,7 +3277,7 @@ var ManagedPaperServer = class _ManagedPaperServer extends EventEmitter2 {
       "max-players=10",
       "motd=Spyglass Local Paper Server"
     ].join("\n") + "\n";
-    await fsp11.writeFile(path13.join(this.workDir, "server.properties"), serverProps, "utf8");
+    await fsp12.writeFile(path14.join(this.workDir, "server.properties"), serverProps, "utf8");
     const bukkitYml = [
       "settings:",
       "  allow-end: false",
@@ -2919,19 +3290,19 @@ var ManagedPaperServer = class _ManagedPaperServer extends EventEmitter2 {
       "  axolotls: 0",
       "  ambient: 0"
     ].join("\n") + "\n";
-    await fsp11.writeFile(path13.join(this.workDir, "bukkit.yml"), bukkitYml, "utf8");
+    await fsp12.writeFile(path14.join(this.workDir, "bukkit.yml"), bukkitYml, "utf8");
     if (this.opts.resetWorld) {
-      await fsp11.rm(path13.join(this.workDir, "world"), { recursive: true, force: true });
+      await fsp12.rm(path14.join(this.workDir, "world"), { recursive: true, force: true });
     }
-    const pluginsDir = path13.join(this.workDir, "plugins");
-    await fsp11.mkdir(pluginsDir, { recursive: true });
-    for (const entry of await fsp11.readdir(pluginsDir)) {
+    const pluginsDir = path14.join(this.workDir, "plugins");
+    await fsp12.mkdir(pluginsDir, { recursive: true });
+    for (const entry of await fsp12.readdir(pluginsDir)) {
       if (entry.endsWith(".jar")) {
-        await fsp11.rm(path13.join(pluginsDir, entry), { force: true });
+        await fsp12.rm(path14.join(pluginsDir, entry), { force: true });
       }
     }
     for (const jar of this.pluginJars) {
-      await fsp11.copyFile(jar, path13.join(pluginsDir, path13.basename(jar)));
+      await fsp12.copyFile(jar, path14.join(pluginsDir, path14.basename(jar)));
     }
   }
   async start(timeoutMs = 9e4) {
@@ -3073,7 +3444,26 @@ var CameraKeyframeSchema = z3.object({
   lookAt: Vec3Schema.optional(),
   yaw: z3.number().optional(),
   pitch: z3.number().optional(),
+  roll: z3.number().min(-180).max(180).optional(),
   fov: z3.number().min(15).max(120).optional()
+});
+var TrailerTransitionSchema = z3.enum([
+  "fade",
+  "fadeblack",
+  "dissolve",
+  "wipeleft",
+  "wiperight",
+  "slideleft",
+  "smoothleft",
+  "circleopen",
+  "cut"
+]);
+var TitleCardSchema = z3.object({
+  title: z3.string().min(1),
+  subtitle: z3.string().optional(),
+  badge: z3.string().optional(),
+  durationSec: z3.number().min(0.5).max(15).optional(),
+  backdrop: z3.enum(["gradient_slate", "dark_studio"]).optional()
 });
 var INTERACTIVE_ACTION_SCHEMAS = [
   z3.object({ type: z3.literal("command"), command: z3.string().min(1) }),
@@ -3149,6 +3539,7 @@ var INTERACTIVE_ACTION_SCHEMAS = [
     z: z3.number(),
     yaw: z3.number(),
     pitch: z3.number(),
+    roll: z3.number().min(-180).max(180).optional(),
     fov: z3.number().min(15).max(120).optional(),
     hideHand: z3.boolean().default(true)
   }),
@@ -3187,12 +3578,16 @@ var RunActionSchema = z3.discriminatedUnion("type", [
     heightOffset: z3.number().default(0.6),
     startAngleDeg: z3.number().default(-45),
     sweepDeg: z3.number().default(180),
-    frames: z3.number().int().min(4).max(180).default(24),
-    fps: z3.number().int().min(2).max(30).default(12),
+    frames: z3.number().int().min(4).max(600).default(24),
+    fps: z3.number().int().min(2).max(60).default(12),
     fov: z3.number().min(15).max(120).default(48),
+    roll: z3.number().min(-180).max(180).default(0),
+    lockSimulation: z3.boolean().default(false),
+    simulationSpeed: z3.number().min(0.05).max(10).default(1),
+    settleFrames: z3.number().int().min(1).max(10).default(1),
     hideHud: z3.boolean().default(true),
     format: z3.enum(["webp", "gif", "mp4"]).default("webp"),
-    maxWidth: z3.number().int().min(160).max(1920).default(960)
+    maxWidth: z3.number().int().min(160).max(3840).default(960)
   }),
   z3.object({
     type: z3.literal("record_path"),
@@ -3200,8 +3595,8 @@ var RunActionSchema = z3.discriminatedUnion("type", [
     keyframes: z3.array(CameraKeyframeSchema).min(2),
     lookAt: Vec3Schema.optional(),
     targetDisplay: z3.string().optional(),
-    frames: z3.number().int().min(4).max(240).default(36),
-    fps: z3.number().int().min(2).max(60).default(15),
+    frames: z3.number().int().min(4).max(1800).default(36),
+    fps: z3.number().int().min(2).max(60).default(30),
     fov: z3.number().min(15).max(120).default(48),
     easing: z3.enum(["linear", "ease_in_out", "ease_out"]).default("ease_in_out"),
     interpolation: z3.enum(["catmull_rom", "linear"]).default("catmull_rom"),
@@ -3210,23 +3605,53 @@ var RunActionSchema = z3.discriminatedUnion("type", [
       startTick: z3.number().int().min(0),
       endTick: z3.number().int().min(0)
     }).optional(),
+    lockSimulation: z3.boolean().default(false),
+    simulationSpeed: z3.number().min(0.05).max(10).default(1),
+    settleFrames: z3.number().int().min(1).max(10).default(1),
     hideHud: z3.boolean().default(true),
-    format: z3.enum(["webp", "gif", "mp4"]).default("webp"),
-    maxWidth: z3.number().int().min(160).max(1920).default(960)
+    format: z3.enum(["webp", "gif", "mp4"]).default("mp4"),
+    maxWidth: z3.number().int().min(160).max(3840).default(1280)
   }),
   z3.object({
     type: z3.literal("record_clip"),
     name: z3.string().min(1),
     actions: z3.array(ClipStepSchema).min(1),
-    fps: z3.number().int().min(2).max(30).default(12),
-    format: z3.enum(["webp", "gif", "mp4"]).default("webp"),
-    maxWidth: z3.number().int().min(160).max(1920).default(960),
+    fps: z3.number().int().min(2).max(60).default(30),
+    format: z3.enum(["webp", "gif", "mp4"]).default("mp4"),
+    maxWidth: z3.number().int().min(160).max(3840).default(1280),
+    mode: z3.enum(["realtime", "step"]).default("realtime"),
     hideHud: z3.boolean().default(false),
     hideHand: z3.boolean().default(false),
     region: z3.enum(["full", "gui"]).default("full"),
     leadInFrames: z3.number().int().min(0).max(30).default(2),
     holdEndFrames: z3.number().int().min(0).max(60).default(6),
     framesPerStep: z3.number().int().min(1).max(15).default(2)
+  }),
+  z3.object({
+    type: z3.literal("compose_video"),
+    name: z3.string().min(1),
+    segments: z3.array(z3.object({
+      clip: z3.string().min(1),
+      title: z3.string().optional(),
+      subtitle: z3.string().optional(),
+      badge: z3.string().optional(),
+      speed: z3.number().min(0.1).max(8).optional(),
+      trimStartSec: z3.number().min(0).optional(),
+      trimEndSec: z3.number().min(0).optional(),
+      transition: TrailerTransitionSchema.optional(),
+      transitionDurationSec: z3.number().min(0.1).max(2.5).optional()
+    })).min(1),
+    format: z3.enum(["mp4", "webp", "gif"]).default("mp4"),
+    width: z3.number().int().min(160).max(3840).default(1280),
+    height: z3.number().int().min(120).max(2160).default(720),
+    fps: z3.number().int().min(2).max(60).default(30),
+    transition: TrailerTransitionSchema.default("fade"),
+    transitionDurationSec: z3.number().min(0.1).max(2.5).default(0.6),
+    intro: TitleCardSchema.optional(),
+    outro: TitleCardSchema.optional(),
+    audioPath: z3.string().optional(),
+    audioVolume: z3.number().min(0).max(2).optional(),
+    audioFadeSec: z3.number().min(0.1).max(10).optional()
   }),
   z3.object({
     type: z3.literal("compare_card"),
@@ -3290,6 +3715,8 @@ var SpyglassSessionManager = class {
   worldType = "flat";
   lensModJarOverride;
   instanceNameOverride;
+  windowWidth;
+  windowHeight;
   get isActive() {
     if (this.loader === "paper") {
       return Boolean(this.server?.isReady && this.client?.running && this.client.rpc.connected);
@@ -3345,14 +3772,14 @@ var SpyglassSessionManager = class {
       overridePath: opts.lensModJar
     });
     const lensJar = resolvedLens.jarPath;
-    const resolvedPlugins = (opts.pluginJars ?? []).map((p) => path14.resolve(p));
-    const resolvedMods = (opts.modJars ?? []).map((m) => path14.resolve(m));
-    const resolvedResourcePacks = (opts.resourcePacks ?? []).map((r) => path14.resolve(r));
+    const resolvedPlugins = (opts.pluginJars ?? []).map((p) => path15.resolve(p));
+    const resolvedMods = (opts.modJars ?? []).map((m) => path15.resolve(m));
+    const resolvedResourcePacks = (opts.resourcePacks ?? []).map((r) => path15.resolve(r));
     for (const p of [...resolvedPlugins, ...resolvedMods, ...resolvedResourcePacks]) {
-      await fsp12.access(p);
+      await fsp13.access(p);
     }
     const sameResourcePacks = this.resourcePacks.length === resolvedResourcePacks.length && this.resourcePacks.every((p, i) => p === resolvedResourcePacks[i]);
-    if (loader === "paper" && this.loader === "paper" && this.client?.running && this.client.rpc.connected && this.mcVersion === mcVersion && this.profile === profile && this.shadersEnabled === shaders && this.shaderPackSpec === shaderPackSpec && sameResourcePacks && this.server) {
+    if (loader === "paper" && this.loader === "paper" && this.client?.running && this.client.rpc.connected && this.mcVersion === mcVersion && this.profile === profile && this.shadersEnabled === shaders && this.shaderPackSpec === shaderPackSpec && sameResourcePacks && this.windowWidth === opts.width && this.windowHeight === opts.height && this.server) {
       return this.deploy({
         pluginJars: resolvedPlugins,
         resetWorld: opts.resetWorld,
@@ -3373,6 +3800,8 @@ var SpyglassSessionManager = class {
     this.worldType = opts.worldType ?? "flat";
     this.lensModJarOverride = opts.lensModJar;
     this.instanceNameOverride = opts.instanceName;
+    this.windowWidth = opts.width;
+    this.windowHeight = opts.height;
     this.env = await provisionForLoader(loader, { mcVersion });
     const showcaseModJars = [];
     const profileWarnings = [];
@@ -3395,7 +3824,7 @@ var SpyglassSessionManager = class {
       this.server = await ManagedPaperServer.create({
         java: this.env.java,
         paperJar: this.env.paper.jarPath,
-        workDir: path14.join(this.env.paths.instancesDir, `${instancePrefix}-paper`),
+        workDir: path15.join(this.env.paths.instancesDir, `${instancePrefix}-paper`),
         pluginJars: resolvedPlugins,
         resetWorld: opts.resetWorld
       });
@@ -3409,6 +3838,8 @@ var SpyglassSessionManager = class {
         extraModJars: showcaseModJars,
         resourcePacks: resolvedResourcePacks,
         shaderPack: resolvedShaderPackPath,
+        width: opts.width,
+        height: opts.height,
         username: this.username,
         instanceName: `${instancePrefix}-client`
       });
@@ -3445,6 +3876,8 @@ var SpyglassSessionManager = class {
       extraModJars: [...resolvedMods, ...showcaseModJars],
       resourcePacks: resolvedResourcePacks,
       shaderPack: resolvedShaderPackPath,
+      width: opts.width,
+      height: opts.height,
       username: this.username,
       instanceName: `${instancePrefix}-${clientLoader}`
     });
@@ -3477,7 +3910,7 @@ var SpyglassSessionManager = class {
       throw new Error("No active Spyglass session. Call spyglass_session(action='start') first.");
     }
     if (this.loader !== "paper") {
-      const nextMods = opts.modJars ? opts.modJars.map((m) => path14.resolve(m)) : this.modJars;
+      const nextMods = opts.modJars ? opts.modJars.map((m) => path15.resolve(m)) : this.modJars;
       const res = await this.start({
         loader: this.loader,
         modJars: nextMods,
@@ -3491,16 +3924,18 @@ var SpyglassSessionManager = class {
         profile: this.profile,
         shaders: this.shadersEnabled,
         resourcePacks: this.resourcePacks,
-        shaderPack: this.shaderPackSpec
+        shaderPack: this.shaderPackSpec,
+        width: this.windowWidth,
+        height: this.windowHeight
       });
       return { ...res, status: "reloaded" };
     }
     if (!this.server) {
       throw new Error("No active Paper server in session. Call spyglass_session(action='start') first.");
     }
-    const nextPlugins = opts.pluginJars ? opts.pluginJars.map((p) => path14.resolve(p)) : this.pluginJars;
+    const nextPlugins = opts.pluginJars ? opts.pluginJars.map((p) => path15.resolve(p)) : this.pluginJars;
     for (const p of nextPlugins) {
-      await fsp12.access(p);
+      await fsp13.access(p);
     }
     this.pluginJars = nextPlugins;
     await this.client.rpc.call("disconnect", {});
@@ -3533,8 +3968,8 @@ var SpyglassSessionManager = class {
   async runActions(rawActions, options) {
     this.assertReady();
     const client = this.client;
-    const outDir = path14.resolve(options?.outputDir ?? ".spyglass/output");
-    await fsp12.mkdir(outDir, { recursive: true });
+    const outDir = path15.resolve(options?.outputDir ?? ".spyglass/output");
+    await fsp13.mkdir(outDir, { recursive: true });
     const preState = await client.rpc.call("get_state", {});
     const chatStartIndex = options?.chatStartIndex ?? preState.recentChat.length;
     const errorOffset = this.getCapturedErrors().length;
@@ -3558,6 +3993,11 @@ var SpyglassSessionManager = class {
         }
         case "record_clip": {
           const clip = await this.executeRecordClip(action, outDir);
+          clips.push(clip);
+          break;
+        }
+        case "compose_video": {
+          const clip = await this.executeComposeVideo(action, clips, outDir);
           clips.push(clip);
           break;
         }
@@ -3684,6 +4124,7 @@ var SpyglassSessionManager = class {
           z: action.z,
           yaw: action.yaw,
           pitch: action.pitch,
+          roll: action.roll,
           fov: action.fov,
           hideHand: action.hideHand
         });
@@ -3747,43 +4188,108 @@ var SpyglassSessionManager = class {
       interpolation: action.interpolation,
       closed: action.closed
     });
-    const frames = [];
     const total = poses.length;
-    for (let i = 0; i < total; i++) {
-      const pose = poses[i];
+    const rpcPoses = poses.map((pose, i) => {
+      let timeTick;
       if (action.timeSweep) {
         const t = total > 1 ? i / (total - 1) : 0;
-        const tick = Math.round(action.timeSweep.startTick + (action.timeSweep.endTick - action.timeSweep.startTick) * t);
-        await this.sendServerCommand(`time set ${tick}`);
+        timeTick = Math.round(action.timeSweep.startTick + (action.timeSweep.endTick - action.timeSweep.startTick) * t);
       }
-      await client.rpc.call("set_camera", { ...pose, hideHand: true });
-      const shot = await client.rpc.call("capture", {
-        hideHud: action.hideHud,
-        hideHand: true,
-        settleTicks: 1
-      });
-      frames.push(Buffer.from(shot.base64, "base64"));
-    }
+      return {
+        x: pose.x,
+        y: pose.y,
+        z: pose.z,
+        yaw: pose.yaw,
+        pitch: pose.pitch,
+        roll: pose.roll ?? 0,
+        fov: pose.fov,
+        ...timeTick !== void 0 ? { timeTick } : {}
+      };
+    });
     const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
     const ext = `.${action.format}`;
-    const outPath = path14.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
-    const encoded = await encodeAnimation(frames, {
-      format: action.format,
-      fps: action.fps,
-      outputPath: outPath,
-      maxWidth: action.maxWidth
-    });
-    return {
-      name: action.name,
-      path: encoded.outputPath,
-      format: encoded.format,
-      frameCount: encoded.frameCount,
-      fps: encoded.fps,
-      sizeBytes: encoded.sizeBytes
-    };
+    const outPath = path15.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
+    const ffmpegPath = await findFfmpeg() ?? void 0;
+    if (!ffmpegPath) {
+      throw new Error("ffmpeg not found on PATH (required for record_path).");
+    }
+    const silenceFeedback = this.loader === "paper" && Boolean(action.timeSweep || action.lockSimulation);
+    if (silenceFeedback) {
+      await this.sendServerCommand("gamerule sendCommandFeedback false");
+    }
+    try {
+      const timeoutMs = Math.max(9e4, total * 800 + 45e3);
+      const res = await client.rpc.call("render_path", {
+        outputPath: outPath,
+        format: action.format,
+        fps: action.fps,
+        maxWidth: action.maxWidth,
+        hideHud: action.hideHud,
+        hideHand: true,
+        settleFrames: action.settleFrames,
+        lockSimulation: action.lockSimulation,
+        simulationSpeed: action.simulationSpeed,
+        ffmpegPath,
+        poses: rpcPoses
+      }, timeoutMs);
+      return {
+        name: action.name,
+        path: res.outputPath,
+        format: action.format,
+        frameCount: res.frameCount,
+        fps: res.fps,
+        sizeBytes: res.sizeBytes
+      };
+    } finally {
+      if (silenceFeedback) {
+        await this.sendServerCommand("gamerule sendCommandFeedback true").catch(() => {
+        });
+      }
+    }
   }
   async executeRecordClip(action, outDir) {
     const client = this.client;
+    const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const ext = `.${action.format}`;
+    const outPath = path15.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
+    if (action.mode === "realtime" && action.region === "full") {
+      const ffmpegPath = await findFfmpeg() ?? void 0;
+      if (!ffmpegPath) {
+        throw new Error("ffmpeg not found on PATH (required for record_clip).");
+      }
+      await client.rpc.call("start_video", {
+        outputPath: outPath,
+        format: action.format,
+        fps: action.fps,
+        maxWidth: action.maxWidth,
+        hideHud: action.hideHud,
+        hideHand: action.hideHand,
+        ffmpegPath
+      });
+      const leadInMs = Math.round(action.leadInFrames / Math.max(1, action.fps) * 1e3);
+      const holdEndMs = Math.round(action.holdEndFrames / Math.max(1, action.fps) * 1e3);
+      try {
+        if (leadInMs > 0) {
+          await new Promise((r) => setTimeout(r, leadInMs));
+        }
+        for (const step of action.actions) {
+          await this.executeInteractiveStep(step);
+        }
+        if (holdEndMs > 0) {
+          await new Promise((r) => setTimeout(r, holdEndMs));
+        }
+      } finally {
+      }
+      const res = await client.rpc.call("stop_video", {}, 9e4);
+      return {
+        name: action.name,
+        path: res.outputPath,
+        format: action.format,
+        frameCount: res.frameCount,
+        fps: res.fps,
+        sizeBytes: res.sizeBytes
+      };
+    }
     const frames = [];
     const frameIntervalMs = Math.max(16, Math.round(1e3 / action.fps));
     const grabFrame = async () => {
@@ -3823,9 +4329,6 @@ var SpyglassSessionManager = class {
     for (let i = 0; i < action.holdEndFrames; i++) {
       await grabFrame();
     }
-    const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-    const ext = `.${action.format}`;
-    const outPath = path14.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
     const encoded = await encodeAnimation(frames, {
       format: action.format,
       fps: action.fps,
@@ -3841,6 +4344,60 @@ var SpyglassSessionManager = class {
       sizeBytes: encoded.sizeBytes
     };
   }
+  async executeComposeVideo(action, clips, outDir) {
+    const resolveClipPath = (ref) => {
+      const fromBatch = clips.find((c) => c.name === ref);
+      if (fromBatch)
+        return fromBatch.path;
+      const candidates = [
+        path15.resolve(ref),
+        path15.resolve(outDir, ref),
+        path15.resolve(outDir, `${ref}.mp4`),
+        path15.resolve(outDir, `${ref}.webp`)
+      ];
+      for (const c of candidates) {
+        if (fs6.existsSync(c))
+          return c;
+      }
+      throw new Error(`compose_video: could not locate clip "${ref}"`);
+    };
+    const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const ext = `.${action.format}`;
+    const outPath = path15.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
+    const res = await composeVideo({
+      segments: action.segments.map((s) => ({
+        inputPath: resolveClipPath(s.clip),
+        title: s.title,
+        subtitle: s.subtitle,
+        badge: s.badge,
+        speed: s.speed,
+        trimStartSec: s.trimStartSec,
+        trimEndSec: s.trimEndSec,
+        transition: s.transition,
+        transitionDurationSec: s.transitionDurationSec
+      })),
+      outputPath: outPath,
+      format: action.format,
+      width: action.width,
+      height: action.height,
+      fps: action.fps,
+      transition: action.transition,
+      transitionDurationSec: action.transitionDurationSec,
+      intro: action.intro,
+      outro: action.outro,
+      audioPath: action.audioPath ? path15.resolve(action.audioPath) : void 0,
+      audioVolume: action.audioVolume,
+      audioFadeSec: action.audioFadeSec
+    });
+    return {
+      name: action.name,
+      path: res.outputPath,
+      format: res.format,
+      frameCount: Math.round(res.durationSec * res.fps),
+      fps: res.fps,
+      sizeBytes: res.sizeBytes
+    };
+  }
   async executeCompareCard(action, captures, outDir) {
     const resolveImageBuffer = async (ref) => {
       const fromBatch = captures.find((c) => c.name === ref);
@@ -3848,13 +4405,13 @@ var SpyglassSessionManager = class {
         return Buffer.from(fromBatch.base64, "base64");
       }
       const candidates = [
-        path14.resolve(ref),
-        path14.resolve(outDir, ref),
-        path14.resolve(outDir, `${ref}.png`)
+        path15.resolve(ref),
+        path15.resolve(outDir, ref),
+        path15.resolve(outDir, `${ref}.png`)
       ];
       for (const candidate of candidates) {
         if (fs6.existsSync(candidate)) {
-          return fsp12.readFile(candidate);
+          return fsp13.readFile(candidate);
         }
       }
       throw new Error(`compare_card: could not find capture or file "${ref}"`);
@@ -3876,8 +4433,8 @@ var SpyglassSessionManager = class {
     });
     const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
     const baseName = safeName.endsWith(".png") ? safeName.slice(0, -4) : safeName;
-    const outPath = path14.join(outDir, `${baseName}.png`);
-    await fsp12.writeFile(outPath, card.buffer);
+    const outPath = path15.join(outDir, `${baseName}.png`);
+    await fsp13.writeFile(outPath, card.buffer);
     return {
       name: action.name,
       path: outPath,
@@ -3911,39 +4468,49 @@ var SpyglassSessionManager = class {
       frames: action.frames,
       fov: action.fov
     });
-    const frames = [];
-    for (const pose of poses) {
-      await client.rpc.call("set_camera", { ...pose, hideHand: true });
-      const shot = await client.rpc.call("capture", {
-        hideHud: action.hideHud,
-        hideHand: true,
-        settleTicks: 1
-      });
-      frames.push(Buffer.from(shot.base64, "base64"));
-    }
     const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
     const ext = `.${action.format}`;
-    const outPath = path14.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
-    const encoded = await encodeAnimation(frames, {
+    const outPath = path15.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
+    const ffmpegPath = await findFfmpeg() ?? void 0;
+    if (!ffmpegPath) {
+      throw new Error("ffmpeg not found on PATH (required for record_orbit).");
+    }
+    const timeoutMs = Math.max(9e4, poses.length * 800 + 45e3);
+    const res = await client.rpc.call("render_path", {
+      outputPath: outPath,
       format: action.format,
       fps: action.fps,
-      outputPath: outPath,
-      maxWidth: action.maxWidth
-    });
+      maxWidth: action.maxWidth,
+      hideHud: action.hideHud,
+      hideHand: true,
+      settleFrames: action.settleFrames,
+      lockSimulation: action.lockSimulation,
+      simulationSpeed: action.simulationSpeed,
+      ffmpegPath,
+      poses: poses.map((p) => ({
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        yaw: p.yaw,
+        pitch: p.pitch,
+        roll: action.roll,
+        fov: p.fov
+      }))
+    }, timeoutMs);
     return {
       name: action.name,
-      path: encoded.outputPath,
-      format: encoded.format,
-      frameCount: encoded.frameCount,
-      fps: encoded.fps,
-      sizeBytes: encoded.sizeBytes
+      path: res.outputPath,
+      format: action.format,
+      frameCount: res.frameCount,
+      fps: res.fps,
+      sizeBytes: res.sizeBytes
     };
   }
   async executeCapture(action, outDir) {
     const client = this.client;
     const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
     const baseName = safeName.endsWith(".png") ? safeName.slice(0, -4) : safeName;
-    const outPath = path14.join(outDir, `${baseName}.png`);
+    const outPath = path15.join(outDir, `${baseName}.png`);
     if (action.hoverSlots && action.hoverSlots.length > 0) {
       const tiles = [];
       await client.rpc.call("clear_hover", {});
@@ -3971,7 +4538,7 @@ var SpyglassSessionManager = class {
       }
       await client.rpc.call("clear_hover", {});
       const sheet = await composeContactSheet(tiles, { columns: 2, maxTileWidth: 720 });
-      await fsp12.writeFile(outPath, sheet.buffer);
+      await fsp13.writeFile(outPath, sheet.buffer);
       const mt2 = action.checkMissingTextures ? await detectMissingTexture(baseImg) : { detected: false };
       return {
         name: action.name,
@@ -4004,7 +4571,7 @@ var SpyglassSessionManager = class {
       height = cropped.height;
       cropBox = cropped.box;
     }
-    await fsp12.writeFile(outPath, pngBuf);
+    await fsp13.writeFile(outPath, pngBuf);
     const mt = action.checkMissingTextures ? await detectMissingTexture(pngBuf) : { detected: false };
     let overlayPath;
     let overlayBase64;
@@ -4015,8 +4582,8 @@ var SpyglassSessionManager = class {
           guiScale: shot.guiScale ?? state.guiScale ?? 1,
           cropOrigin: normalizeCropOrigin(cropBox)
         });
-        overlayPath = path14.join(outDir, `${baseName}.overlay.png`);
-        await fsp12.writeFile(overlayPath, overlayBuf);
+        overlayPath = path15.join(outDir, `${baseName}.overlay.png`);
+        await fsp13.writeFile(overlayPath, overlayBuf);
         overlayBase64 = overlayBuf.toString("base64");
       }
     }
@@ -4030,8 +4597,8 @@ var SpyglassSessionManager = class {
         subtitle: action.showcaseCard.subtitle,
         padding: action.showcaseCard.padding
       });
-      cardPath = path14.join(outDir, `${baseName}.card.png`);
-      await fsp12.writeFile(cardPath, card.buffer);
+      cardPath = path15.join(outDir, `${baseName}.card.png`);
+      await fsp13.writeFile(cardPath, card.buffer);
       cardBase64 = card.buffer.toString("base64");
     }
     return {
@@ -4062,8 +4629,8 @@ var SpyglassSessionManager = class {
 
 // packages/mcp/dist/shotfile.js
 import fs7 from "node:fs";
-import fsp13 from "node:fs/promises";
-import path15 from "node:path";
+import fsp14 from "node:fs/promises";
+import path16 from "node:path";
 import YAML from "yaml";
 import { z as z4 } from "zod";
 var SceneAssertSchema = z4.object({
@@ -4096,6 +4663,8 @@ var ShotfileSchema = z4.object({
   mods: z4.array(z4.string()).default([]),
   worldName: z4.string().min(1).default("spyglass_test"),
   worldType: z4.enum(["flat", "normal"]).default("flat"),
+  width: z4.number().int().min(320).max(3840).optional(),
+  height: z4.number().int().min(240).max(2160).optional(),
   outputDir: z4.string().default(".spyglass/output"),
   baselinesDir: z4.string().default(".spyglass/baselines"),
   resetWorld: z4.boolean().default(false),
@@ -4110,27 +4679,27 @@ var ShotfileSchema = z4.object({
   }
 });
 async function loadShotfile(shotfilePath) {
-  const resolvedPath = path15.resolve(shotfilePath);
-  const raw = await fsp13.readFile(resolvedPath, "utf8");
+  const resolvedPath = path16.resolve(shotfilePath);
+  const raw = await fsp14.readFile(resolvedPath, "utf8");
   const parsed = YAML.parse(raw);
   const config = ShotfileSchema.parse(parsed);
-  return { config, baseDir: path15.dirname(resolvedPath), resolvedPath };
+  return { config, baseDir: path16.dirname(resolvedPath), resolvedPath };
 }
 async function runShotfile(shotfilePath, options) {
   const tStart = Date.now();
   const { config, baseDir, resolvedPath } = await loadShotfile(shotfilePath);
   const pluginJars = config.loader === "paper" ? [
-    ...config.plugin ? [path15.resolve(baseDir, config.plugin)] : [],
-    ...config.extraPlugins.map((p) => path15.resolve(baseDir, p))
+    ...config.plugin ? [path16.resolve(baseDir, config.plugin)] : [],
+    ...config.extraPlugins.map((p) => path16.resolve(baseDir, p))
   ] : [];
   const modJars = config.loader !== "paper" ? [
-    ...config.mod ? [path15.resolve(baseDir, config.mod)] : [],
-    ...config.mods.map((m) => path15.resolve(baseDir, m))
+    ...config.mod ? [path16.resolve(baseDir, config.mod)] : [],
+    ...config.mods.map((m) => path16.resolve(baseDir, m))
   ] : [];
-  const resourcePacks = config.resourcePacks.map((rp) => path15.resolve(baseDir, rp));
-  const shaderPack = config.shaderPack ? config.shaderPack.startsWith("modrinth:") ? config.shaderPack : path15.resolve(baseDir, config.shaderPack) : void 0;
-  const outputDir = path15.resolve(baseDir, config.outputDir);
-  const baselinesDir = path15.resolve(baseDir, config.baselinesDir);
+  const resourcePacks = config.resourcePacks.map((rp) => path16.resolve(baseDir, rp));
+  const shaderPack = config.shaderPack ? config.shaderPack.startsWith("modrinth:") ? config.shaderPack : path16.resolve(baseDir, config.shaderPack) : void 0;
+  const outputDir = path16.resolve(baseDir, config.outputDir);
+  const baselinesDir = path16.resolve(baseDir, config.baselinesDir);
   const ownedManager = !options?.manager;
   const manager = options?.manager ?? new SpyglassSessionManager();
   try {
@@ -4148,6 +4717,8 @@ async function runShotfile(shotfilePath, options) {
         resetWorld: config.resetWorld,
         worldName: config.worldName,
         worldType: config.worldType,
+        width: config.width,
+        height: config.height,
         instanceName: config.profile === "showcase" || shaderPack ? "showcase-shotfile" : "shotfile"
       });
     } else if (options?.redeploy) {
@@ -4159,8 +4730,8 @@ async function runShotfile(shotfilePath, options) {
     for (const scene of selectedScenes) {
       const sStart = Date.now();
       const safeScene = scene.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-      const sceneOutDir = path15.join(outputDir, safeScene);
-      const sceneBaselineDir = path15.join(baselinesDir, safeScene);
+      const sceneOutDir = path16.join(outputDir, safeScene);
+      const sceneBaselineDir = path16.join(baselinesDir, safeScene);
       const prefixActions = [];
       if (config.loader === "paper") {
         if (scene.op === true) {
@@ -4197,17 +4768,17 @@ async function runShotfile(shotfilePath, options) {
       }
       const baselines = [];
       for (const cap of batch.captures) {
-        const baselinePath = path15.join(sceneBaselineDir, path15.basename(cap.path));
+        const baselinePath = path16.join(sceneBaselineDir, path16.basename(cap.path));
         if (options?.updateBaselines) {
-          await fsp13.mkdir(sceneBaselineDir, { recursive: true });
-          await fsp13.copyFile(cap.path, baselinePath);
+          await fsp14.mkdir(sceneBaselineDir, { recursive: true });
+          await fsp14.copyFile(cap.path, baselinePath);
           baselines.push({
             captureName: cap.name,
             status: "updated",
             baselinePath
           });
         } else if (fs7.existsSync(baselinePath)) {
-          const baseBuf = await fsp13.readFile(baselinePath);
+          const baseBuf = await fsp14.readFile(baselinePath);
           const actualBuf = Buffer.from(cap.base64, "base64");
           const diff = await diffImages(baseBuf, actualBuf, {
             maxDiffPercent: rules.baseline?.maxDiffPercent ?? 1,
@@ -4217,7 +4788,7 @@ async function runShotfile(shotfilePath, options) {
           let heatmapPath;
           if (!diff.passed && diff.heatmapBuffer) {
             heatmapPath = cap.path.replace(/\.png$/i, ".diff.png");
-            await fsp13.writeFile(heatmapPath, diff.heatmapBuffer);
+            await fsp14.writeFile(heatmapPath, diff.heatmapBuffer);
             failures.push(`Visual regression in "${cap.name}": ${diff.diffPercent.toFixed(2)}% pixels changed (max ${rules.baseline?.maxDiffPercent ?? 1}%)`);
           }
           baselines.push({
@@ -4263,15 +4834,15 @@ async function runShotfile(shotfilePath, options) {
 }
 
 // packages/mcp/dist/server.js
-import fsp14 from "node:fs/promises";
-import path16 from "node:path";
+import fsp15 from "node:fs/promises";
+import path17 from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z as z5 } from "zod";
 function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
   const server = new McpServer({
     name: "spyglass",
-    version: "0.2.0"
+    version: "0.4.0"
   });
   server.tool("spyglass_session", "Start, deploy/reload, check status, or stop a local Minecraft 26.3 visual verification session (Paper plugins, Fabric mods, or NeoForge mods).", {
     action: z5.enum(["start", "deploy", "reload", "status", "stop"]),
@@ -4288,6 +4859,8 @@ function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
     resetWorld: z5.boolean().optional().describe("Reset the test world before starting"),
     worldName: z5.string().optional().describe("Singleplayer world folder name (when loader='fabric' or 'neoforge')"),
     worldType: z5.enum(["flat", "normal"]).optional().describe("Singleplayer world generator ('flat' default or 'normal')"),
+    width: z5.number().int().min(320).max(3840).optional().describe("Client window width in pixels (default 1280; e.g. 1920 for 1080p trailers)"),
+    height: z5.number().int().min(240).max(2160).optional().describe("Client window height in pixels (default 720; e.g. 1080 for 1080p trailers)"),
     opPlayer: z5.boolean().optional().describe("Whether to op the SpyglassCam test player on Paper (default true)")
   }, async (args) => {
     try {
@@ -4322,6 +4895,8 @@ function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
             resetWorld: args.resetWorld,
             worldName: args.worldName,
             worldType: args.worldType,
+            width: args.width,
+            height: args.height,
             opPlayer: args.opPlayer
           });
           return {
@@ -4420,8 +4995,8 @@ function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
   }, async (args) => {
     try {
       const [baseBuf, actualBuf] = await Promise.all([
-        fsp14.readFile(path16.resolve(args.baselinePath)),
-        fsp14.readFile(path16.resolve(args.actualPath))
+        fsp15.readFile(path17.resolve(args.baselinePath)),
+        fsp15.readFile(path17.resolve(args.actualPath))
       ]);
       const diff = await diffImages(baseBuf, actualBuf, {
         maxDiffPercent: args.maxDiffPercent,
@@ -4429,9 +5004,9 @@ function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
         generateHeatmap: true
       });
       if (args.heatmapOutPath && diff.heatmapBuffer) {
-        const out = path16.resolve(args.heatmapOutPath);
-        await fsp14.mkdir(path16.dirname(out), { recursive: true });
-        await fsp14.writeFile(out, diff.heatmapBuffer);
+        const out = path17.resolve(args.heatmapOutPath);
+        await fsp15.mkdir(path17.dirname(out), { recursive: true });
+        await fsp15.writeFile(out, diff.heatmapBuffer);
       }
       const content = [];
       if (diff.heatmapBuffer) {
@@ -4577,8 +5152,8 @@ function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
   }, async (args) => {
     try {
       const [leftBuf, rightBuf] = await Promise.all([
-        fsp14.readFile(path16.resolve(args.leftPath)),
-        fsp14.readFile(path16.resolve(args.rightPath))
+        fsp15.readFile(path17.resolve(args.leftPath)),
+        fsp15.readFile(path17.resolve(args.rightPath))
       ]);
       const card = await renderComparisonCard(leftBuf, rightBuf, {
         mode: args.mode,
@@ -4590,9 +5165,9 @@ function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
         backdrop: args.backdrop,
         maxWidth: args.maxWidth
       });
-      const out = path16.resolve(args.outputPath);
-      await fsp14.mkdir(path16.dirname(out), { recursive: true });
-      await fsp14.writeFile(out, card.buffer);
+      const out = path17.resolve(args.outputPath);
+      await fsp15.mkdir(path17.dirname(out), { recursive: true });
+      await fsp15.writeFile(out, card.buffer);
       return {
         content: [
           { type: "image", data: card.buffer.toString("base64"), mimeType: "image/png" },
@@ -4601,6 +5176,69 @@ function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
             text: JSON.stringify({ outputPath: out, width: card.width, height: card.height, mode: card.mode }, null, 2)
           }
         ]
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }]
+      };
+    }
+  });
+  server.tool("spyglass_compose", "Stitch multiple Spyglass video clips (MP4/WebP/GIF) into a single polished trailer with crossfades, intro/outro title cards, per-shot lower-third captions, speed ramps, and optional background music.", {
+    segments: z5.array(z5.object({
+      inputPath: z5.string().min(1),
+      title: z5.string().optional(),
+      subtitle: z5.string().optional(),
+      badge: z5.string().optional(),
+      speed: z5.number().min(0.1).max(8).optional(),
+      trimStartSec: z5.number().min(0).optional(),
+      trimEndSec: z5.number().min(0).optional(),
+      transition: z5.enum(["fade", "fadeblack", "dissolve", "wipeleft", "wiperight", "slideleft", "smoothleft", "circleopen", "cut"]).optional(),
+      transitionDurationSec: z5.number().min(0.1).max(2.5).optional()
+    })).min(1),
+    outputPath: z5.string().min(1),
+    format: z5.enum(["mp4", "webp", "gif"]).optional(),
+    width: z5.number().int().min(160).max(3840).optional(),
+    height: z5.number().int().min(120).max(2160).optional(),
+    fps: z5.number().int().min(2).max(60).optional(),
+    transition: z5.enum(["fade", "fadeblack", "dissolve", "wipeleft", "wiperight", "slideleft", "smoothleft", "circleopen", "cut"]).optional(),
+    transitionDurationSec: z5.number().min(0.1).max(2.5).optional(),
+    intro: z5.object({
+      title: z5.string().min(1),
+      subtitle: z5.string().optional(),
+      badge: z5.string().optional(),
+      durationSec: z5.number().min(0.5).max(15).optional(),
+      backdrop: z5.enum(["gradient_slate", "dark_studio"]).optional()
+    }).optional(),
+    outro: z5.object({
+      title: z5.string().min(1),
+      subtitle: z5.string().optional(),
+      badge: z5.string().optional(),
+      durationSec: z5.number().min(0.5).max(15).optional(),
+      backdrop: z5.enum(["gradient_slate", "dark_studio"]).optional()
+    }).optional(),
+    audioPath: z5.string().optional(),
+    audioVolume: z5.number().min(0).max(2).optional(),
+    audioFadeSec: z5.number().min(0.1).max(10).optional()
+  }, async (args) => {
+    try {
+      const res = await composeVideo({
+        segments: args.segments,
+        outputPath: args.outputPath,
+        format: args.format,
+        width: args.width,
+        height: args.height,
+        fps: args.fps,
+        transition: args.transition,
+        transitionDurationSec: args.transitionDurationSec,
+        intro: args.intro,
+        outro: args.outro,
+        audioPath: args.audioPath,
+        audioVolume: args.audioVolume,
+        audioFadeSec: args.audioFadeSec
+      });
+      return {
+        content: [{ type: "text", text: JSON.stringify(res, null, 2) }]
       };
     } catch (err) {
       return {
@@ -4747,17 +5385,17 @@ async function cmdDoctor(args) {
   }
 }
 function detectProjectLoader(cwd) {
-  if (fs8.existsSync(path17.join(cwd, "src/main/resources/META-INF/neoforge.mods.toml"))) {
+  if (fs8.existsSync(path18.join(cwd, "src/main/resources/META-INF/neoforge.mods.toml"))) {
     return "neoforge";
   }
-  if (fs8.existsSync(path17.join(cwd, "src/main/resources/fabric.mod.json"))) {
+  if (fs8.existsSync(path18.join(cwd, "src/main/resources/fabric.mod.json"))) {
     return "fabric";
   }
   return "paper";
 }
 async function cmdInit(args) {
   const cwd = getCallerCwd();
-  const target = path17.resolve(cwd, parseFlag(args, "--out") ?? "spyglass.yaml");
+  const target = path18.resolve(cwd, parseFlag(args, "--out") ?? "spyglass.yaml");
   if (fs8.existsSync(target) && !args.includes("--force")) {
     throw new Error(`${target} already exists. Pass --force to overwrite.`);
   }
@@ -4765,7 +5403,7 @@ async function cmdInit(args) {
   const loader = loaderArg === "paper" || loaderArg === "fabric" || loaderArg === "neoforge" ? loaderArg : detectProjectLoader(cwd);
   let detectedJar = loader === "paper" ? "build/libs/my-plugin-1.0.0.jar" : `build/libs/my-${loader}-mod-1.0.0.jar`;
   for (const dir of ["build/libs", "target"]) {
-    const absDir = path17.join(cwd, dir);
+    const absDir = path18.join(cwd, dir);
     if (!fs8.existsSync(absDir)) continue;
     const jar = fs8.readdirSync(absDir).find(
       (f) => f.endsWith(".jar") && !f.endsWith("-sources.jar") && !f.endsWith("-javadoc.jar") && !f.endsWith("-dev.jar")
@@ -4845,15 +5483,15 @@ scenes:
       baseline:
         maxDiffPercent: 1.0
 `;
-  await fsp15.mkdir(path17.dirname(target), { recursive: true });
-  await fsp15.writeFile(target, template, "utf8");
+  await fsp16.mkdir(path18.dirname(target), { recursive: true });
+  await fsp16.writeFile(target, template, "utf8");
   console.log(`Created Spyglass ${loader} shotfile -> ${target}`);
-  console.log(`Run it with: spyglass run ${path17.relative(cwd, target)}`);
+  console.log(`Run it with: spyglass run ${path18.relative(cwd, target)}`);
 }
 async function cmdRun(args) {
   const cwd = getCallerCwd();
   const positional = args.find((a) => !a.startsWith("-")) ?? "spyglass.yaml";
-  const shotfilePath = path17.resolve(cwd, positional);
+  const shotfilePath = path18.resolve(cwd, positional);
   const updateBaselines = args.includes("--update-baselines");
   const sceneFilter = parseFlag(args, "--scene");
   const lensFlag = parseFlag(args, "--lens");
@@ -4861,7 +5499,7 @@ async function cmdRun(args) {
   const result = await runShotfile(shotfilePath, {
     updateBaselines,
     onlyScenes: sceneFilter ? sceneFilter.split(",").map((s) => s.trim()) : void 0,
-    lensModJar: lensFlag ? path17.resolve(cwd, lensFlag) : void 0,
+    lensModJar: lensFlag ? path18.resolve(cwd, lensFlag) : void 0,
     onSceneComplete: printSceneSummary
   });
   const passedCount = result.scenes.filter((s) => s.passed).length;
@@ -4876,13 +5514,13 @@ Summary: ${passedCount}/${result.scenes.length} scenes passed in ${(result.elaps
 async function cmdWatch(args) {
   const cwd = getCallerCwd();
   const positional = args.find((a) => !a.startsWith("-")) ?? "spyglass.yaml";
-  const shotfilePath = path17.resolve(cwd, positional);
+  const shotfilePath = path18.resolve(cwd, positional);
   const { config, baseDir } = await loadShotfile(shotfilePath);
   const artifactRel = config.loader === "paper" ? config.plugin : config.mod ?? config.mods[0];
   if (!artifactRel) {
     throw new Error("watch requires a primary plugin or mod JAR path in the shotfile.");
   }
-  const artifactPath = path17.resolve(baseDir, artifactRel);
+  const artifactPath = path18.resolve(baseDir, artifactRel);
   const lensFlag = parseFlag(args, "--lens");
   const manager = new SpyglassSessionManager();
   let running = false;
@@ -4903,7 +5541,7 @@ async function cmdWatch(args) {
         manager,
         redeploy,
         keepSessionOpen: true,
-        lensModJar: lensFlag ? path17.resolve(cwd, lensFlag) : void 0,
+        lensModJar: lensFlag ? path18.resolve(cwd, lensFlag) : void 0,
         onSceneComplete: printSceneSummary
       });
       console.log(`[watch] ${res.passed ? "ALL PASSED" : "FAILURES DETECTED"} \u2014 watching ${artifactPath} (Ctrl+C to stop)`);
@@ -4918,8 +5556,8 @@ async function cmdWatch(args) {
     }
   };
   await execute(false);
-  const watchDir = path17.dirname(artifactPath);
-  const targetFile = path17.basename(artifactPath);
+  const watchDir = path18.dirname(artifactPath);
+  const targetFile = path18.basename(artifactPath);
   const watcher = fs8.watch(watchDir, (_ev, filename) => {
     if (filename && filename.toString() !== targetFile) return;
     if (debounceTimer) clearTimeout(debounceTimer);
@@ -4941,19 +5579,19 @@ async function cmdDiff(args) {
   if (positional.length < 2) {
     throw new Error("Usage: spyglass diff <baseline.png> <actual.png> [--out diff.png] [--max 0.5]");
   }
-  const basePath = path17.resolve(cwd, positional[0]);
-  const actualPath = path17.resolve(cwd, positional[1]);
+  const basePath = path18.resolve(cwd, positional[0]);
+  const actualPath = path18.resolve(cwd, positional[1]);
   const outFlag = parseFlag(args, "--out");
   const maxFlag = parseFlag(args, "--max");
-  const [baseBuf, actualBuf] = await Promise.all([fsp15.readFile(basePath), fsp15.readFile(actualPath)]);
+  const [baseBuf, actualBuf] = await Promise.all([fsp16.readFile(basePath), fsp16.readFile(actualPath)]);
   const diff = await diffImages(baseBuf, actualBuf, {
     maxDiffPercent: maxFlag ? Number.parseFloat(maxFlag) : 0.5,
     generateHeatmap: Boolean(outFlag)
   });
   if (outFlag && diff.heatmapBuffer) {
-    const outPath = path17.resolve(cwd, outFlag);
-    await fsp15.mkdir(path17.dirname(outPath), { recursive: true });
-    await fsp15.writeFile(outPath, diff.heatmapBuffer);
+    const outPath = path18.resolve(cwd, outFlag);
+    await fsp16.mkdir(path18.dirname(outPath), { recursive: true });
+    await fsp16.writeFile(outPath, diff.heatmapBuffer);
     console.log(`Saved diff heatmap -> ${outPath}`);
   }
   console.log(
@@ -4981,15 +5619,15 @@ async function cmdCompare(args) {
       'Usage: spyglass compare <left.png> <right.png> --out compare.png [--mode split|side_by_side] [--left-label "Before"] [--right-label "After"] [--title "..."]'
     );
   }
-  const leftPath = path17.resolve(cwd, positional[0]);
-  const rightPath = path17.resolve(cwd, positional[1]);
-  const outPath = path17.resolve(cwd, parseFlag(args, "--out") ?? "comparison.png");
+  const leftPath = path18.resolve(cwd, positional[0]);
+  const rightPath = path18.resolve(cwd, positional[1]);
+  const outPath = path18.resolve(cwd, parseFlag(args, "--out") ?? "comparison.png");
   const modeArg = parseFlag(args, "--mode");
   const mode = modeArg === "side_by_side" ? "side_by_side" : "split";
   const splitArg = parseFlag(args, "--split");
   const backdropArg = parseFlag(args, "--backdrop");
   const maxWidthArg = parseFlag(args, "--max-width");
-  const [leftBuf, rightBuf] = await Promise.all([fsp15.readFile(leftPath), fsp15.readFile(rightPath)]);
+  const [leftBuf, rightBuf] = await Promise.all([fsp16.readFile(leftPath), fsp16.readFile(rightPath)]);
   const card = await renderComparisonCard(leftBuf, rightBuf, {
     mode,
     splitRatio: splitArg ? Number.parseFloat(splitArg) : void 0,
@@ -5000,31 +5638,100 @@ async function cmdCompare(args) {
     backdrop: backdropArg === "dark_studio" || backdropArg === "transparent" ? backdropArg : "gradient_slate",
     maxWidth: maxWidthArg ? Number.parseInt(maxWidthArg, 10) : void 0
   });
-  await fsp15.mkdir(path17.dirname(outPath), { recursive: true });
-  await fsp15.writeFile(outPath, card.buffer);
+  await fsp16.mkdir(path18.dirname(outPath), { recursive: true });
+  await fsp16.writeFile(outPath, card.buffer);
   console.log(`Saved ${card.mode} comparison card (${card.width}x${card.height}) -> ${outPath}`);
+}
+async function cmdCompose(args) {
+  const cwd = getCallerCwd();
+  const valueFlags = /* @__PURE__ */ new Set([
+    "--out",
+    "--format",
+    "--width",
+    "--height",
+    "--fps",
+    "--transition",
+    "--transition-sec",
+    "--intro-title",
+    "--intro-subtitle",
+    "--intro-badge",
+    "--outro-title",
+    "--outro-subtitle",
+    "--audio",
+    "--audio-volume"
+  ]);
+  const positional = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a.startsWith("-")) {
+      if (valueFlags.has(a)) i++;
+      continue;
+    }
+    positional.push(a);
+  }
+  if (positional.length === 0) {
+    throw new Error(
+      'Usage: spyglass compose <clip1.mp4> [clip2.mp4 ...] --out trailer.mp4 [--transition fade] [--fps 30] [--width 1280] [--height 720] [--intro-title "..."] [--audio music.mp3]'
+    );
+  }
+  const outPath = path18.resolve(cwd, parseFlag(args, "--out") ?? "trailer.mp4");
+  const fmtArg = parseFlag(args, "--format");
+  const format = fmtArg === "webp" || fmtArg === "gif" || fmtArg === "mp4" ? fmtArg : outPath.endsWith(".webp") ? "webp" : outPath.endsWith(".gif") ? "gif" : "mp4";
+  const widthArg = parseFlag(args, "--width");
+  const heightArg = parseFlag(args, "--height");
+  const fpsArg = parseFlag(args, "--fps");
+  const transArg = parseFlag(args, "--transition");
+  const transSecArg = parseFlag(args, "--transition-sec");
+  const introTitle = parseFlag(args, "--intro-title");
+  const outroTitle = parseFlag(args, "--outro-title");
+  const audioArg = parseFlag(args, "--audio");
+  const audioVolArg = parseFlag(args, "--audio-volume");
+  const res = await composeVideo({
+    segments: positional.map((p) => ({ inputPath: path18.resolve(cwd, p) })),
+    outputPath: outPath,
+    format,
+    width: widthArg ? Number.parseInt(widthArg, 10) : void 0,
+    height: heightArg ? Number.parseInt(heightArg, 10) : void 0,
+    fps: fpsArg ? Number.parseInt(fpsArg, 10) : void 0,
+    transition: transArg,
+    transitionDurationSec: transSecArg ? Number.parseFloat(transSecArg) : void 0,
+    intro: introTitle ? {
+      title: introTitle,
+      subtitle: parseFlag(args, "--intro-subtitle"),
+      badge: parseFlag(args, "--intro-badge")
+    } : void 0,
+    outro: outroTitle ? {
+      title: outroTitle,
+      subtitle: parseFlag(args, "--outro-subtitle")
+    } : void 0,
+    audioPath: audioArg ? path18.resolve(cwd, audioArg) : void 0,
+    audioVolume: audioVolArg ? Number.parseFloat(audioVolArg) : void 0
+  });
+  console.log(
+    `Composed trailer (${res.width}x${res.height} @ ${res.fps}fps, ${res.durationSec}s, ${(res.sizeBytes / 1024).toFixed(1)} KB) -> ${res.outputPath}`
+  );
 }
 async function cmdSmoke(args) {
   const cwd = getCallerCwd();
   const mcVersion = parseFlag(args, "--mc") ?? DEFAULT_MC_VERSION;
   const lensFlag = parseFlag(args, "--lens");
   const lensJar = (await ensureLensJar(getSpyglassPaths(), "fabric", mcVersion, {
-    overridePath: lensFlag ? path17.resolve(cwd, lensFlag) : void 0
+    overridePath: lensFlag ? path18.resolve(cwd, lensFlag) : void 0
   })).jarPath;
-  const pluginJar = path17.resolve(
+  const pluginJar = path18.resolve(
     cwd,
     parseFlag(args, "--plugin") ?? "fixtures/demo-plugin/build/libs/spyglass-demo-plugin-0.1.0.jar"
   );
-  const outDir = path17.resolve(cwd, parseFlag(args, "--out") ?? ".spyglass/smoke");
+  const outDir = path18.resolve(cwd, parseFlag(args, "--out") ?? ".spyglass/smoke");
   const testReconnect = !args.includes("--no-reconnect");
-  await fsp15.access(lensJar);
-  await fsp15.access(pluginJar);
-  await fsp15.mkdir(outDir, { recursive: true });
+  await fsp16.access(lensJar);
+  await fsp16.access(pluginJar);
+  await fsp16.mkdir(outDir, { recursive: true });
   const env = await provisionAll({ mcVersion });
   const server = await ManagedPaperServer.create({
     java: env.java,
     paperJar: env.paper.jarPath,
-    workDir: path17.join(env.paths.instancesDir, "smoke-paper"),
+    workDir: path18.join(env.paths.instancesDir, "smoke-paper"),
     pluginJars: [pluginJar]
   });
   const client = await ManagedMinecraftClient.create({
@@ -5043,7 +5750,7 @@ async function cmdSmoke(args) {
     await client.rpc.call("send_command", { command: "/spyglassdemo shop" });
     await new Promise((r) => setTimeout(r, 800));
     const shot = await client.rpc.call("capture", {});
-    await fsp15.writeFile(path17.join(outDir, "shop.png"), Buffer.from(shot.base64, "base64"));
+    await fsp16.writeFile(path18.join(outDir, "shop.png"), Buffer.from(shot.base64, "base64"));
     if (testReconnect) {
       await client.rpc.call("disconnect", {});
       await server.restart([pluginJar]);
@@ -5059,13 +5766,13 @@ async function cmdSmokeM1(args) {
   const mcVersion = parseFlag(args, "--mc") ?? DEFAULT_MC_VERSION;
   const lensFlag = parseFlag(args, "--lens");
   const lensJar = (await ensureLensJar(getSpyglassPaths(), "fabric", mcVersion, {
-    overridePath: lensFlag ? path17.resolve(cwd, lensFlag) : void 0
+    overridePath: lensFlag ? path18.resolve(cwd, lensFlag) : void 0
   })).jarPath;
-  const pluginJar = path17.resolve(
+  const pluginJar = path18.resolve(
     cwd,
     parseFlag(args, "--plugin") ?? "fixtures/demo-plugin/build/libs/spyglass-demo-plugin-0.1.0.jar"
   );
-  const outDir = path17.resolve(cwd, parseFlag(args, "--out") ?? ".spyglass/smoke-m1");
+  const outDir = path18.resolve(cwd, parseFlag(args, "--out") ?? ".spyglass/smoke-m1");
   const manager = new SpyglassSessionManager();
   try {
     await manager.start({
@@ -5107,14 +5814,14 @@ async function cmdSmokeMod(loader, args) {
   const mcVersion = parseFlag(args, "--mc") ?? DEFAULT_MC_VERSION;
   const lensFlag = parseFlag(args, "--lens");
   const modFlag = parseFlag(args, "--mod");
-  const outDir = path17.resolve(cwd, parseFlag(args, "--out") ?? `.spyglass/smoke-${loader}`);
+  const outDir = path18.resolve(cwd, parseFlag(args, "--out") ?? `.spyglass/smoke-${loader}`);
   const manager = new SpyglassSessionManager();
   try {
     const startRes = await manager.start({
       loader,
-      modJars: modFlag ? [path17.resolve(cwd, modFlag)] : [],
+      modJars: modFlag ? [path18.resolve(cwd, modFlag)] : [],
       mcVersion,
-      lensModJar: lensFlag ? path17.resolve(cwd, lensFlag) : void 0,
+      lensModJar: lensFlag ? path18.resolve(cwd, lensFlag) : void 0,
       resetWorld: true,
       worldType: "flat",
       instanceName: `smoke-${loader}`
@@ -5170,6 +5877,9 @@ async function main() {
     case "compare":
       await cmdCompare(args);
       break;
+    case "compose":
+      await cmdCompose(args);
+      break;
     case "smoke":
       await cmdSmoke(args);
       break;
@@ -5200,6 +5910,7 @@ Commands:
   watch    <shotfile.yaml>                       Keep session alive and re-run on plugin/mod rebuild
   diff     <base.png> <actual.png> [--out p.png] Compare two screenshots and emit a diff heatmap
   compare  <left.png> <right.png> --out c.png    Render a split-screen or side-by-side showcase card
+  compose  <c1.mp4> <c2.mp4> --out trailer.mp4   Stitch clips with crossfades, title cards & soundtrack
   mcp                                            Start Spyglass MCP server over stdio
   smoke / smoke-m1 / smoke-fabric / smoke-neoforge
                                                  Run built-in end-to-end verification tests`);

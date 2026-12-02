@@ -10,6 +10,7 @@ export interface CameraPose {
   z: number;
   yaw: number;
   pitch: number;
+  roll?: number;
   fov: number;
 }
 
@@ -124,6 +125,7 @@ export interface CameraKeyframe {
   lookAt?: Vec3;
   yaw?: number;
   pitch?: number;
+  roll?: number;
   fov?: number;
 }
 
@@ -215,6 +217,8 @@ export function computeCameraPath(input: CameraPathInput): CameraPose[] {
   const ys = kfs.map((k) => k.y);
   const zs = kfs.map((k) => k.z);
   const fovs = kfs.map((k) => k.fov ?? defaultFov);
+  const rolls = kfs.map((k) => k.roll ?? 0);
+  const hasAnyRoll = kfs.some((k) => k.roll !== undefined && Math.abs(k.roll) > 1e-4);
 
   const anyPerKfLookAt = kfs.some((k) => k.lookAt !== undefined);
   const hasAnyLookAt = anyPerKfLookAt || input.lookAt !== undefined;
@@ -236,6 +240,7 @@ export function computeCameraPath(input: CameraPathInput): CameraPose[] {
   const denom = closed ? count : count - 1;
   const positions: Vec3[] = [];
   const sampledFovs: number[] = [];
+  const sampledRolls: number[] = [];
   const sampledTargets: Vec3[] = [];
   const sampledYaws: number[] = [];
   const sampledPitches: number[] = [];
@@ -253,8 +258,12 @@ export function computeCameraPath(input: CameraPathInput): CameraPose[] {
       z: sampleScalarSeries(zs, segIdx, localT, interp, closed),
     };
     const fov = Math.max(15, Math.min(120, sampleScalarSeries(fovs, segIdx, localT, interp, closed)));
+    const roll = hasAnyRoll
+      ? Math.max(-180, Math.min(180, sampleScalarSeries(rolls, segIdx, localT, interp, closed)))
+      : 0;
     positions.push(pos);
     sampledFovs.push(fov);
+    sampledRolls.push(roll);
 
     if (anyPerKfLookAt) {
       sampledTargets.push({
@@ -274,8 +283,10 @@ export function computeCameraPath(input: CameraPathInput): CameraPose[] {
   for (let i = 0; i < count; i++) {
     const pos = positions[i]!;
     const fov = sampledFovs[i]!;
+    const roll = sampledRolls[i]!;
     if (hasAnyLookAt) {
-      poses.push(lookAtPose(pos, sampledTargets[i]!, fov));
+      const base = lookAtPose(pos, sampledTargets[i]!, fov);
+      poses.push(hasAnyRoll ? { ...base, roll } : base);
     } else if (hasExplicitAngles) {
       poses.push({
         x: pos.x,
@@ -283,6 +294,7 @@ export function computeCameraPath(input: CameraPathInput): CameraPose[] {
         z: pos.z,
         yaw: sampledYaws[i]!,
         pitch: sampledPitches[i]!,
+        ...(hasAnyRoll ? { roll } : {}),
         fov,
       });
     } else {
@@ -294,7 +306,8 @@ export function computeCameraPath(input: CameraPathInput): CameraPose[] {
         y: pos.y + (next.y - prev.y),
         z: pos.z + (next.z - prev.z),
       };
-      poses.push(lookAtPose(pos, target, fov));
+      const base = lookAtPose(pos, target, fov);
+      poses.push(hasAnyRoll ? { ...base, roll } : base);
     }
   }
 

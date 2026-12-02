@@ -4,12 +4,14 @@ import path from "node:path";
 import { z } from "zod";
 import {
   composeContactSheet,
+  composeVideo,
   computeCameraPath,
   computeFramedPose,
   computeOrbitPath,
   cropRegion,
   detectMissingTexture,
   encodeAnimation,
+  findFfmpeg,
   lintClientState,
   LintFinding,
   normalizeCropOrigin,
@@ -61,7 +63,28 @@ const CameraKeyframeSchema = z.object({
   lookAt: Vec3Schema.optional(),
   yaw: z.number().optional(),
   pitch: z.number().optional(),
+  roll: z.number().min(-180).max(180).optional(),
   fov: z.number().min(15).max(120).optional(),
+});
+
+const TrailerTransitionSchema = z.enum([
+  "fade",
+  "fadeblack",
+  "dissolve",
+  "wipeleft",
+  "wiperight",
+  "slideleft",
+  "smoothleft",
+  "circleopen",
+  "cut",
+]);
+
+const TitleCardSchema = z.object({
+  title: z.string().min(1),
+  subtitle: z.string().optional(),
+  badge: z.string().optional(),
+  durationSec: z.number().min(0.5).max(15).optional(),
+  backdrop: z.enum(["gradient_slate", "dark_studio"]).optional(),
 });
 
 const INTERACTIVE_ACTION_SCHEMAS = [
@@ -140,6 +163,7 @@ const INTERACTIVE_ACTION_SCHEMAS = [
     z: z.number(),
     yaw: z.number(),
     pitch: z.number(),
+    roll: z.number().min(-180).max(180).optional(),
     fov: z.number().min(15).max(120).optional(),
     hideHand: z.boolean().default(true),
   }),
@@ -181,12 +205,16 @@ export const RunActionSchema = z.discriminatedUnion("type", [
     heightOffset: z.number().default(0.6),
     startAngleDeg: z.number().default(-45),
     sweepDeg: z.number().default(180),
-    frames: z.number().int().min(4).max(180).default(24),
-    fps: z.number().int().min(2).max(30).default(12),
+    frames: z.number().int().min(4).max(600).default(24),
+    fps: z.number().int().min(2).max(60).default(12),
     fov: z.number().min(15).max(120).default(48),
+    roll: z.number().min(-180).max(180).default(0),
+    lockSimulation: z.boolean().default(false),
+    simulationSpeed: z.number().min(0.05).max(10).default(1.0),
+    settleFrames: z.number().int().min(1).max(10).default(1),
     hideHud: z.boolean().default(true),
     format: z.enum(["webp", "gif", "mp4"]).default("webp"),
-    maxWidth: z.number().int().min(160).max(1920).default(960),
+    maxWidth: z.number().int().min(160).max(3840).default(960),
   }),
   z.object({
     type: z.literal("record_path"),
@@ -194,8 +222,8 @@ export const RunActionSchema = z.discriminatedUnion("type", [
     keyframes: z.array(CameraKeyframeSchema).min(2),
     lookAt: Vec3Schema.optional(),
     targetDisplay: z.string().optional(),
-    frames: z.number().int().min(4).max(240).default(36),
-    fps: z.number().int().min(2).max(60).default(15),
+    frames: z.number().int().min(4).max(1800).default(36),
+    fps: z.number().int().min(2).max(60).default(30),
     fov: z.number().min(15).max(120).default(48),
     easing: z.enum(["linear", "ease_in_out", "ease_out"]).default("ease_in_out"),
     interpolation: z.enum(["catmull_rom", "linear"]).default("catmull_rom"),
@@ -206,23 +234,57 @@ export const RunActionSchema = z.discriminatedUnion("type", [
         endTick: z.number().int().min(0),
       })
       .optional(),
+    lockSimulation: z.boolean().default(false),
+    simulationSpeed: z.number().min(0.05).max(10).default(1.0),
+    settleFrames: z.number().int().min(1).max(10).default(1),
     hideHud: z.boolean().default(true),
-    format: z.enum(["webp", "gif", "mp4"]).default("webp"),
-    maxWidth: z.number().int().min(160).max(1920).default(960),
+    format: z.enum(["webp", "gif", "mp4"]).default("mp4"),
+    maxWidth: z.number().int().min(160).max(3840).default(1280),
   }),
   z.object({
     type: z.literal("record_clip"),
     name: z.string().min(1),
     actions: z.array(ClipStepSchema).min(1),
-    fps: z.number().int().min(2).max(30).default(12),
-    format: z.enum(["webp", "gif", "mp4"]).default("webp"),
-    maxWidth: z.number().int().min(160).max(1920).default(960),
+    fps: z.number().int().min(2).max(60).default(30),
+    format: z.enum(["webp", "gif", "mp4"]).default("mp4"),
+    maxWidth: z.number().int().min(160).max(3840).default(1280),
+    mode: z.enum(["realtime", "step"]).default("realtime"),
     hideHud: z.boolean().default(false),
     hideHand: z.boolean().default(false),
     region: z.enum(["full", "gui"]).default("full"),
     leadInFrames: z.number().int().min(0).max(30).default(2),
     holdEndFrames: z.number().int().min(0).max(60).default(6),
     framesPerStep: z.number().int().min(1).max(15).default(2),
+  }),
+  z.object({
+    type: z.literal("compose_video"),
+    name: z.string().min(1),
+    segments: z
+      .array(
+        z.object({
+          clip: z.string().min(1),
+          title: z.string().optional(),
+          subtitle: z.string().optional(),
+          badge: z.string().optional(),
+          speed: z.number().min(0.1).max(8).optional(),
+          trimStartSec: z.number().min(0).optional(),
+          trimEndSec: z.number().min(0).optional(),
+          transition: TrailerTransitionSchema.optional(),
+          transitionDurationSec: z.number().min(0.1).max(2.5).optional(),
+        }),
+      )
+      .min(1),
+    format: z.enum(["mp4", "webp", "gif"]).default("mp4"),
+    width: z.number().int().min(160).max(3840).default(1280),
+    height: z.number().int().min(120).max(2160).default(720),
+    fps: z.number().int().min(2).max(60).default(30),
+    transition: TrailerTransitionSchema.default("fade"),
+    transitionDurationSec: z.number().min(0.1).max(2.5).default(0.6),
+    intro: TitleCardSchema.optional(),
+    outro: TitleCardSchema.optional(),
+    audioPath: z.string().optional(),
+    audioVolume: z.number().min(0).max(2).optional(),
+    audioFadeSec: z.number().min(0.1).max(10).optional(),
   }),
   z.object({
     type: z.literal("compare_card"),
@@ -321,6 +383,8 @@ export interface StartSessionOptions {
   shaders?: boolean;
   resourcePacks?: string[];
   shaderPack?: string;
+  width?: number;
+  height?: number;
 }
 
 export function resolveDefaultLensJar(
@@ -410,6 +474,8 @@ export class SpyglassSessionManager {
   private worldType: "flat" | "normal" = "flat";
   private lensModJarOverride?: string;
   private instanceNameOverride?: string;
+  private windowWidth?: number;
+  private windowHeight?: number;
 
   get isActive(): boolean {
     if (this.loader === "paper") {
@@ -494,6 +560,8 @@ export class SpyglassSessionManager {
       this.shadersEnabled === shaders &&
       this.shaderPackSpec === shaderPackSpec &&
       sameResourcePacks &&
+      this.windowWidth === opts.width &&
+      this.windowHeight === opts.height &&
       this.server
     ) {
       return this.deploy({
@@ -517,6 +585,8 @@ export class SpyglassSessionManager {
     this.worldType = opts.worldType ?? "flat";
     this.lensModJarOverride = opts.lensModJar;
     this.instanceNameOverride = opts.instanceName;
+    this.windowWidth = opts.width;
+    this.windowHeight = opts.height;
 
     this.env = await provisionForLoader(loader, { mcVersion });
     const showcaseModJars: string[] = [];
@@ -556,6 +626,8 @@ export class SpyglassSessionManager {
         extraModJars: showcaseModJars,
         resourcePacks: resolvedResourcePacks,
         shaderPack: resolvedShaderPackPath,
+        width: opts.width,
+        height: opts.height,
         username: this.username,
         instanceName: `${instancePrefix}-client`,
       });
@@ -601,6 +673,8 @@ export class SpyglassSessionManager {
       extraModJars: [...resolvedMods, ...showcaseModJars],
       resourcePacks: resolvedResourcePacks,
       shaderPack: resolvedShaderPackPath,
+      width: opts.width,
+      height: opts.height,
       username: this.username,
       instanceName: `${instancePrefix}-${clientLoader}`,
     });
@@ -663,6 +737,8 @@ export class SpyglassSessionManager {
         shaders: this.shadersEnabled,
         resourcePacks: this.resourcePacks,
         shaderPack: this.shaderPackSpec,
+        width: this.windowWidth,
+        height: this.windowHeight,
       });
       return { ...res, status: "reloaded" };
     }
@@ -746,6 +822,11 @@ export class SpyglassSessionManager {
         }
         case "record_clip": {
           const clip = await this.executeRecordClip(action, outDir);
+          clips.push(clip);
+          break;
+        }
+        case "compose_video": {
+          const clip = await this.executeComposeVideo(action, clips, outDir);
           clips.push(clip);
           break;
         }
@@ -877,6 +958,7 @@ export class SpyglassSessionManager {
           z: action.z,
           yaw: action.yaw,
           pitch: action.pitch,
+          roll: action.roll,
           fov: action.fov,
           hideHand: action.hideHand,
         });
@@ -954,44 +1036,72 @@ export class SpyglassSessionManager {
       closed: action.closed,
     });
 
-    const frames: Buffer[] = [];
     const total = poses.length;
-    for (let i = 0; i < total; i++) {
-      const pose = poses[i]!;
+    const rpcPoses = poses.map((pose, i) => {
+      let timeTick: number | undefined;
       if (action.timeSweep) {
         const t = total > 1 ? i / (total - 1) : 0;
-        const tick = Math.round(
+        timeTick = Math.round(
           action.timeSweep.startTick + (action.timeSweep.endTick - action.timeSweep.startTick) * t,
         );
-        await this.sendServerCommand(`time set ${tick}`);
       }
-      await client.rpc.call("set_camera", { ...pose, hideHand: true });
-      const shot = await client.rpc.call("capture", {
-        hideHud: action.hideHud,
-        hideHand: true,
-        settleTicks: 1,
-      });
-      frames.push(Buffer.from(shot.base64, "base64"));
-    }
+      return {
+        x: pose.x,
+        y: pose.y,
+        z: pose.z,
+        yaw: pose.yaw,
+        pitch: pose.pitch,
+        roll: pose.roll ?? 0,
+        fov: pose.fov,
+        ...(timeTick !== undefined ? { timeTick } : {}),
+      };
+    });
 
     const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
     const ext = `.${action.format}`;
     const outPath = path.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
-    const encoded = await encodeAnimation(frames, {
-      format: action.format,
-      fps: action.fps,
-      outputPath: outPath,
-      maxWidth: action.maxWidth,
-    });
+    const ffmpegPath = (await findFfmpeg()) ?? undefined;
+    if (!ffmpegPath) {
+      throw new Error("ffmpeg not found on PATH (required for record_path).");
+    }
 
-    return {
-      name: action.name,
-      path: encoded.outputPath,
-      format: encoded.format,
-      frameCount: encoded.frameCount,
-      fps: encoded.fps,
-      sizeBytes: encoded.sizeBytes,
-    };
+    const silenceFeedback =
+      this.loader === "paper" && Boolean(action.timeSweep || action.lockSimulation);
+    if (silenceFeedback) {
+      await this.sendServerCommand("gamerule sendCommandFeedback false");
+    }
+    try {
+      const timeoutMs = Math.max(90_000, total * 800 + 45_000);
+      const res = await client.rpc.call(
+        "render_path",
+        {
+          outputPath: outPath,
+          format: action.format,
+          fps: action.fps,
+          maxWidth: action.maxWidth,
+          hideHud: action.hideHud,
+          hideHand: true,
+          settleFrames: action.settleFrames,
+          lockSimulation: action.lockSimulation,
+          simulationSpeed: action.simulationSpeed,
+          ffmpegPath,
+          poses: rpcPoses,
+        },
+        timeoutMs,
+      );
+      return {
+        name: action.name,
+        path: res.outputPath,
+        format: action.format,
+        frameCount: res.frameCount,
+        fps: res.fps,
+        sizeBytes: res.sizeBytes,
+      };
+    } finally {
+      if (silenceFeedback) {
+        await this.sendServerCommand("gamerule sendCommandFeedback true").catch(() => {});
+      }
+    }
   }
 
   private async executeRecordClip(
@@ -999,6 +1109,53 @@ export class SpyglassSessionManager {
     outDir: string,
   ): Promise<RecordedClip> {
     const client = this.client!;
+    const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const ext = `.${action.format}`;
+    const outPath = path.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
+
+    if (action.mode === "realtime" && action.region === "full") {
+      const ffmpegPath = (await findFfmpeg()) ?? undefined;
+      if (!ffmpegPath) {
+        throw new Error("ffmpeg not found on PATH (required for record_clip).");
+      }
+      await client.rpc.call("start_video", {
+        outputPath: outPath,
+        format: action.format,
+        fps: action.fps,
+        maxWidth: action.maxWidth,
+        hideHud: action.hideHud,
+        hideHand: action.hideHand,
+        ffmpegPath,
+      });
+
+      const leadInMs = Math.round((action.leadInFrames / Math.max(1, action.fps)) * 1000);
+      const holdEndMs = Math.round((action.holdEndFrames / Math.max(1, action.fps)) * 1000);
+      try {
+        if (leadInMs > 0) {
+          await new Promise((r) => setTimeout(r, leadInMs));
+        }
+        for (const step of action.actions) {
+          await this.executeInteractiveStep(step);
+        }
+        if (holdEndMs > 0) {
+          await new Promise((r) => setTimeout(r, holdEndMs));
+        }
+      } finally {
+        // Ensure stream always finalizes even if an action throws
+      }
+
+      const res = await client.rpc.call("stop_video", {}, 90_000);
+      return {
+        name: action.name,
+        path: res.outputPath,
+        format: action.format,
+        frameCount: res.frameCount,
+        fps: res.fps,
+        sizeBytes: res.sizeBytes,
+      };
+    }
+
+    // Step-frame mode (supports region: "gui" cropping)
     const frames: Buffer[] = [];
     const frameIntervalMs = Math.max(16, Math.round(1000 / action.fps));
 
@@ -1043,9 +1200,6 @@ export class SpyglassSessionManager {
       await grabFrame();
     }
 
-    const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-    const ext = `.${action.format}`;
-    const outPath = path.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
     const encoded = await encodeAnimation(frames, {
       format: action.format,
       fps: action.fps,
@@ -1060,6 +1214,66 @@ export class SpyglassSessionManager {
       frameCount: encoded.frameCount,
       fps: encoded.fps,
       sizeBytes: encoded.sizeBytes,
+    };
+  }
+
+  private async executeComposeVideo(
+    action: Extract<RunAction, { type: "compose_video" }>,
+    clips: RecordedClip[],
+    outDir: string,
+  ): Promise<RecordedClip> {
+    const resolveClipPath = (ref: string): string => {
+      const fromBatch = clips.find((c) => c.name === ref);
+      if (fromBatch) return fromBatch.path;
+      const candidates = [
+        path.resolve(ref),
+        path.resolve(outDir, ref),
+        path.resolve(outDir, `${ref}.mp4`),
+        path.resolve(outDir, `${ref}.webp`),
+      ];
+      for (const c of candidates) {
+        if (fs.existsSync(c)) return c;
+      }
+      throw new Error(`compose_video: could not locate clip "${ref}"`);
+    };
+
+    const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const ext = `.${action.format}`;
+    const outPath = path.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
+
+    const res = await composeVideo({
+      segments: action.segments.map((s) => ({
+        inputPath: resolveClipPath(s.clip),
+        title: s.title,
+        subtitle: s.subtitle,
+        badge: s.badge,
+        speed: s.speed,
+        trimStartSec: s.trimStartSec,
+        trimEndSec: s.trimEndSec,
+        transition: s.transition,
+        transitionDurationSec: s.transitionDurationSec,
+      })),
+      outputPath: outPath,
+      format: action.format,
+      width: action.width,
+      height: action.height,
+      fps: action.fps,
+      transition: action.transition,
+      transitionDurationSec: action.transitionDurationSec,
+      intro: action.intro,
+      outro: action.outro,
+      audioPath: action.audioPath ? path.resolve(action.audioPath) : undefined,
+      audioVolume: action.audioVolume,
+      audioFadeSec: action.audioFadeSec,
+    });
+
+    return {
+      name: action.name,
+      path: res.outputPath,
+      format: res.format,
+      frameCount: Math.round(res.durationSec * res.fps),
+      fps: res.fps,
+      sizeBytes: res.sizeBytes,
     };
   }
 
@@ -1151,34 +1365,48 @@ export class SpyglassSessionManager {
       fov: action.fov,
     });
 
-    const frames: Buffer[] = [];
-    for (const pose of poses) {
-      await client.rpc.call("set_camera", { ...pose, hideHand: true });
-      const shot = await client.rpc.call("capture", {
-        hideHud: action.hideHud,
-        hideHand: true,
-        settleTicks: 1,
-      });
-      frames.push(Buffer.from(shot.base64, "base64"));
-    }
-
     const safeName = action.name.replace(/[^a-zA-Z0-9._-]/g, "_");
     const ext = `.${action.format}`;
     const outPath = path.join(outDir, safeName.endsWith(ext) ? safeName : `${safeName}${ext}`);
-    const encoded = await encodeAnimation(frames, {
-      format: action.format,
-      fps: action.fps,
-      outputPath: outPath,
-      maxWidth: action.maxWidth,
-    });
+    const ffmpegPath = (await findFfmpeg()) ?? undefined;
+    if (!ffmpegPath) {
+      throw new Error("ffmpeg not found on PATH (required for record_orbit).");
+    }
+
+    const timeoutMs = Math.max(90_000, poses.length * 800 + 45_000);
+    const res = await client.rpc.call(
+      "render_path",
+      {
+        outputPath: outPath,
+        format: action.format,
+        fps: action.fps,
+        maxWidth: action.maxWidth,
+        hideHud: action.hideHud,
+        hideHand: true,
+        settleFrames: action.settleFrames,
+        lockSimulation: action.lockSimulation,
+        simulationSpeed: action.simulationSpeed,
+        ffmpegPath,
+        poses: poses.map((p) => ({
+          x: p.x,
+          y: p.y,
+          z: p.z,
+          yaw: p.yaw,
+          pitch: p.pitch,
+          roll: action.roll,
+          fov: p.fov,
+        })),
+      },
+      timeoutMs,
+    );
 
     return {
       name: action.name,
-      path: encoded.outputPath,
-      format: encoded.format,
-      frameCount: encoded.frameCount,
-      fps: encoded.fps,
-      sizeBytes: encoded.sizeBytes,
+      path: res.outputPath,
+      format: action.format,
+      frameCount: res.frameCount,
+      fps: res.fps,
+      sizeBytes: res.sizeBytes,
     };
   }
 

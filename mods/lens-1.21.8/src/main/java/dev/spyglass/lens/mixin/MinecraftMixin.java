@@ -1,5 +1,7 @@
 package dev.spyglass.lens.mixin;
 
+import dev.spyglass.lens.LensBootstrap;
+import dev.spyglass.lens.LensRpcRouter;
 import dev.spyglass.lens.LensTelemetry;
 import dev.spyglass.lens.LensVirtualMouse;
 import net.minecraft.client.Minecraft;
@@ -17,5 +19,13 @@ public final class MinecraftMixin {
             LensVirtualMouse.clear();
         }
         LensTelemetry.onScreenChange(screen);
+    }
+
+    @Inject(method = "runTick", at = @At("RETURN"))
+    private void spyglass$onRenderFrame(boolean renderLevel, CallbackInfo ci) {
+        LensRpcRouter router = LensBootstrap.getRouter();
+        if (router != null) {
+            router.onRenderFrame((Minecraft) (Object) this);
+        }
     }
 }
