@@ -93,6 +93,8 @@ Manage the local Paper 26.3 + warm Fabric Lens session, OR a singleplayer Fabric
 - `worldName`: singleplayer world folder name (`"spyglass_test"` default)
 - `worldType`: `"flat"` (default classic superflat at Y=-60) or `"normal"`
 - `width`, `height`: optional client window resolution in pixels (default `1280×720`; e.g. `1920×1080` for Full HD trailers)
+- `visible`: boolean (default `false` — runs invisibly in the background via `SDL_WINDOW_HIDDEN` on 26.3 / `GLFW_VISIBLE=FALSE` on 1.21.x; set `true` or `SPYGLASS_VISIBLE=1` to show the window on screen)
+- `idleTimeoutSec`: integer seconds (default `180`; auto-stops idle client & server after inactivity, plus parent-PID watchdog & MCP disconnect cleanup prevent orphaned processes; `0` disables)
 - `opPlayer`: boolean (Paper only, default `true`; set `false` to test non-OP permissions)
 
 #### `spyglass_run`
@@ -142,7 +144,7 @@ Renders a publication-ready `split` or `side_by_side` comparison card from any t
 Stitches multiple MP4/WebP/GIF clips into a single polished trailer with `xfade` crossfades, intro/outro title cards, per-shot lower-third captions, speed ramps, and optional background music.
 
 #### `spyglass_run_shotfile`
-Executes a declarative `spyglass.yaml` file (reusing the active warm session if running).
+Executes a declarative `spyglass.yaml` file (reusing an active warm session if one is already open, or starting and automatically closing a temporary background session when done). Pass `keepSessionOpen: true` to leave a newly started session open.
 
 #### `spyglass_showcase`
 One-call helper for `kind: "gui_card" | "hero_shot" | "orbit_clip"`.

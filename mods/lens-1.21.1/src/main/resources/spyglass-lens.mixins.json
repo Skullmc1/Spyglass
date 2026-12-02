@@ -12,7 +12,8 @@
     "InputConstantsMixin",
     "MinecraftMixin",
     "MouseHandlerMixin",
-    "TextDisplayAccessor"
+    "TextDisplayAccessor",
+    "WindowMixin"
   ],
   "injectors": {
     "defaultRequire": 1

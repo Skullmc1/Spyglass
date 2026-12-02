@@ -44,6 +44,7 @@ export const ShotfileSchema = z
     worldType: z.enum(["flat", "normal"]).default("flat"),
     width: z.number().int().min(320).max(3840).optional(),
     height: z.number().int().min(240).max(2160).optional(),
+    visible: z.boolean().optional(),
     outputDir: z.string().default(".spyglass/output"),
     baselinesDir: z.string().default(".spyglass/baselines"),
     resetWorld: z.boolean().default(false),
@@ -157,6 +158,7 @@ export async function runShotfile(
         worldType: config.worldType,
         width: config.width,
         height: config.height,
+        visible: config.visible,
         instanceName: config.profile === "showcase" || shaderPack ? "showcase-shotfile" : "shotfile",
       });
     } else if (options?.redeploy) {
@@ -281,7 +283,8 @@ export async function runShotfile(
       scenes: sceneResults,
     };
   } finally {
-    if (ownedManager && !options?.keepSessionOpen) {
+    const shouldKeep = options?.keepSessionOpen ?? !ownedManager;
+    if (!shouldKeep) {
       await manager.stop();
     }
   }

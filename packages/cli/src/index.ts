@@ -20,6 +20,7 @@ import {
   provisionForLoader,
   runDoctor,
   SpyglassLoader,
+  stopAllTrackedProcesses,
 } from "@spyglass/runtime";
 import { ManagedPaperServer } from "@spyglass/server";
 
@@ -287,21 +288,52 @@ async function cmdRun(args: string[]): Promise<void> {
   const updateBaselines = args.includes("--update-baselines");
   const sceneFilter = parseFlag(args, "--scene");
   const lensFlag = parseFlag(args, "--lens");
+  if (args.includes("--visible")) {
+    process.env.SPYGLASS_VISIBLE = "1";
+  }
+
+  const manager = new SpyglassSessionManager({ idleTimeoutMs: 0 });
+  const onSignal = () => {
+    manager.forceKillSync();
+    process.exit(130);
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+  process.once("exit", () => manager.forceKillSync());
 
   console.log(`Running Spyglass shotfile: ${shotfilePath}${updateBaselines ? " (updating baselines)" : ""}`);
-  const result = await runShotfile(shotfilePath, {
-    updateBaselines,
-    onlyScenes: sceneFilter ? sceneFilter.split(",").map((s) => s.trim()) : undefined,
-    lensModJar: lensFlag ? path.resolve(cwd, lensFlag) : undefined,
-    onSceneComplete: printSceneSummary,
-  });
+  try {
+    const result = await runShotfile(shotfilePath, {
+      manager,
+      keepSessionOpen: false,
+      updateBaselines,
+      onlyScenes: sceneFilter ? sceneFilter.split(",").map((s) => s.trim()) : undefined,
+      lensModJar: lensFlag ? path.resolve(cwd, lensFlag) : undefined,
+      onSceneComplete: printSceneSummary,
+    });
 
-  const passedCount = result.scenes.filter((s) => s.passed).length;
-  console.log(
-    `\nSummary: ${passedCount}/${result.scenes.length} scenes passed in ${(result.elapsedMs / 1000).toFixed(1)}s`,
-  );
-  if (!result.passed) {
-    process.exitCode = 1;
+    const passedCount = result.scenes.filter((s) => s.passed).length;
+    console.log(
+      `\nSummary: ${passedCount}/${result.scenes.length} scenes passed in ${(result.elapsedMs / 1000).toFixed(1)}s`,
+    );
+    if (!result.passed) {
+      process.exitCode = 1;
+    }
+  } finally {
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
+    await manager.stop();
+  }
+}
+
+async function cmdStop(): Promise<void> {
+  const stopped = stopAllTrackedProcesses(getSpyglassPaths());
+  if (stopped.length === 0) {
+    console.log("No running Spyglass client or server processes found.");
+    return;
+  }
+  for (const proc of stopped) {
+    console.log(`Stopped Spyglass ${proc.role} (PID ${proc.pid})`);
   }
 }
 
@@ -318,7 +350,7 @@ async function cmdWatch(args: string[]): Promise<void> {
   const artifactPath = path.resolve(baseDir, artifactRel);
   const lensFlag = parseFlag(args, "--lens");
 
-  const manager = new SpyglassSessionManager();
+  const manager = new SpyglassSessionManager({ idleTimeoutMs: 0 });
   let running = false;
   let queued = false;
   let debounceTimer: NodeJS.Timeout | null = null;
@@ -618,7 +650,7 @@ async function cmdSmokeM1(args: string[]): Promise<void> {
   );
   const outDir = path.resolve(cwd, parseFlag(args, "--out") ?? ".spyglass/smoke-m1");
 
-  const manager = new SpyglassSessionManager();
+  const manager = new SpyglassSessionManager({ idleTimeoutMs: 0 });
   try {
     await manager.start({
       pluginJars: [pluginJar],
@@ -662,7 +694,7 @@ async function cmdSmokeMod(loader: "fabric" | "neoforge", args: string[]): Promi
   const modFlag = parseFlag(args, "--mod");
   const outDir = path.resolve(cwd, parseFlag(args, "--out") ?? `.spyglass/smoke-${loader}`);
 
-  const manager = new SpyglassSessionManager();
+  const manager = new SpyglassSessionManager({ idleTimeoutMs: 0 });
   try {
     const startRes = await manager.start({
       loader,
@@ -743,6 +775,9 @@ async function main(): Promise<void> {
     case "mcp":
       await runStdioMcpServer();
       break;
+    case "stop":
+      await cmdStop();
+      break;
     case "help":
     case "--help":
     case "-h":
@@ -754,8 +789,10 @@ Commands:
                                                  Check toolchain & provision MC 26.3 / Fabric / NeoForge / Paper
   init     [--loader paper|fabric|neoforge] [--out spyglass.yaml] [--force]
                                                  Scaffold a starter spyglass.yaml shotfile
-  run      <shotfile.yaml> [--update-baselines]  Run declarative scenes, linters, and visual diffs
+  run      <shotfile.yaml> [--update-baselines] [--visible]
+                                                 Run declarative scenes, linters, and visual diffs
   watch    <shotfile.yaml>                       Keep session alive and re-run on plugin/mod rebuild
+  stop                                           Terminate any running Spyglass client or server processes
   diff     <base.png> <actual.png> [--out p.png] Compare two screenshots and emit a diff heatmap
   compare  <left.png> <right.png> --out c.png    Render a split-screen or side-by-side showcase card
   compose  <c1.mp4> <c2.mp4> --out trailer.mp4   Stitch clips with crossfades, title cards & soundtrack

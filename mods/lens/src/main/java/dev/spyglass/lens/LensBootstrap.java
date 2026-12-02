@@ -1,5 +1,6 @@
 package dev.spyglass.lens;
 
+import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -13,6 +14,69 @@ public final class LensBootstrap {
     private static volatile LensWebSocketServer wsServer;
 
     private LensBootstrap() {}
+
+    public static boolean isBackgroundMode() {
+        String portProp = System.getProperty("spyglass.rpc.port", "").trim();
+        if (portProp.isEmpty()) {
+            return false;
+        }
+        return !"false".equalsIgnoreCase(System.getProperty("spyglass.background", "true").trim());
+    }
+
+    private static void startParentWatchdogIfConfigured() {
+        String pidProp = System.getProperty("spyglass.parentPid", "").trim();
+        if (pidProp.isEmpty()) {
+            return;
+        }
+        long parentPid;
+        try {
+            parentPid = Long.parseLong(pidProp);
+        } catch (NumberFormatException e) {
+            LOGGER.warn("Invalid -Dspyglass.parentPid value: {}", pidProp);
+            return;
+        }
+        if (parentPid <= 0) {
+            return;
+        }
+
+        Thread watchdog = new Thread(() -> {
+            while (true) {
+                try {
+                    Thread.sleep(2000L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                Optional<ProcessHandle> parent = ProcessHandle.of(parentPid);
+                if (parent.isEmpty() || !parent.get().isAlive()) {
+                    LOGGER.warn("Spyglass parent process {} exited; shutting down Minecraft client.", parentPid);
+                    Thread forceHalt = new Thread(() -> {
+                        try {
+                            Thread.sleep(3000L);
+                        } catch (InterruptedException ignored) {
+                            // proceed to halt
+                        }
+                        Runtime.getRuntime().halt(0);
+                    }, "spyglass-force-halt");
+                    forceHalt.setDaemon(true);
+                    forceHalt.start();
+
+                    if (wsServer != null) {
+                        try {
+                            wsServer.stop(500);
+                        } catch (InterruptedException ignored) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    System.exit(0);
+                    return;
+                }
+            }
+        }, "spyglass-parent-watchdog");
+        watchdog.setDaemon(true);
+        watchdog.start();
+        LOGGER.info("Spyglass parent-PID watchdog active (watching PID {}).", parentPid);
+    }
 
     public static synchronized LensRpcRouter startIfConfigured() {
         if (router != null) {
@@ -40,6 +104,7 @@ public final class LensBootstrap {
         router.setEventSink(wsServer::broadcastEvent);
         LensTelemetry.setEventSink(wsServer::broadcastEvent);
         wsServer.start();
+        startParentWatchdogIfConfigured();
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             if (wsServer != null) {

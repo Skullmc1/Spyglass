@@ -169,5 +169,7 @@ scenes:
     expect(status.active).toBe(false);
     expect(status.loader).toBe("paper");
     expect(status.mcVersion).toBe("26.3");
+    expect(status.visible).toBe(false);
+    expect(status.idleAutoStopSec).toBe(180);
   });
 });

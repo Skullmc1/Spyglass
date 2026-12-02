@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -10,14 +11,18 @@ import {
   getCanonicalLensAssetName,
   getRequiredJavaMajor,
   getSpyglassPaths,
+  isPidAlive,
   mavenCoordToPath,
   mergeClasspath,
   offlinePlayerUuid,
   parseJavaMajorVersion,
   parseNeoForgeVersionsFromMetadata,
   patchOptionsTxtResourcePacks,
+  reapOrphanedProcesses,
+  registerManagedProcess,
   resolveLensTargetVersion,
   resolveNeoForgeArgs,
+  stopAllTrackedProcesses,
 } from "./index.js";
 
 describe("@spyglass/runtime", () => {
@@ -149,6 +154,46 @@ describe("@spyglass/runtime", () => {
       const resolvedOverride = await ensureLensJar(paths, "fabric", "26.3", { overridePath: fakeJar });
       expect(resolvedOverride.source).toBe("override");
     } finally {
+      await fsp.rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("tracks and reaps orphaned child processes whose parent PID exited", async () => {
+    const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "spyglass-pids-"));
+    const paths = getSpyglassPaths(tmpRoot);
+    const dummy = spawn(process.execPath, ["-e", "setInterval(() => {}, 10000)"], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    try {
+      expect(dummy.pid).toBeGreaterThan(0);
+      expect(isPidAlive(dummy.pid!)).toBe(true);
+
+      // Register with a nonexistent parent PID to simulate a crashed parent MCP process
+      registerManagedProcess(
+        {
+          pid: dummy.pid!,
+          role: "client",
+          parentPid: 999_999_991,
+          startedAt: new Date().toISOString(),
+        },
+        paths,
+      );
+
+      const reaped = reapOrphanedProcesses(paths);
+      expect(reaped.reapedPids).toContain(dummy.pid!);
+      expect(reaped.remainingActive).toBe(0);
+
+      // Wait briefly for OS exit and verify stopAllTrackedProcesses reports clean state
+      await new Promise((r) => setTimeout(r, 150));
+      expect(isPidAlive(dummy.pid!)).toBe(false);
+      expect(stopAllTrackedProcesses(paths)).toEqual([]);
+    } finally {
+      try {
+        dummy.kill("SIGKILL");
+      } catch {
+        // already reaped
+      }
       await fsp.rm(tmpRoot, { recursive: true, force: true });
     }
   });

@@ -9,6 +9,12 @@ import { LensRpcClient } from "./lens-rpc.js";
 import { ProvisionedMinecraft } from "./mojang.js";
 import { ProvisionedNeoForge } from "./neoforge.js";
 import { SpyglassPaths } from "./paths.js";
+import {
+  killProcessTreeSync,
+  reapOrphanedProcesses,
+  registerManagedProcess,
+  unregisterManagedProcess,
+} from "./process-registry.js";
 
 export type ClientLoader = "fabric" | "neoforge";
 
@@ -156,6 +162,7 @@ async function syncFileOrDir(src: string, dest: string): Promise<void> {
 
 const DEFAULT_OPTIONS_TXT = [
   "pauseOnLostFocus:false",
+  'inactivityFpsLimit:"minimized"',
   "tutorialStep:none",
   "soundCategory_master:0.0",
   "narrator:0",
@@ -293,6 +300,7 @@ export class ManagedMinecraftClient {
 
   async start(readyTimeoutMs = 60_000): Promise<void> {
     if (this.running) return;
+    reapOrphanedProcesses(this.opts.paths);
     await this.prepareInstance();
 
     const { paths, java, minecraft, fabric, neoforge } = this.opts;
@@ -301,6 +309,10 @@ export class ManagedMinecraftClient {
     const width = this.opts.width ?? 1280;
     const height = this.opts.height ?? 720;
     const mem = this.opts.memoryMb ?? 2048;
+    const envVisible = ["1", "true", "yes"].includes(
+      (process.env.SPYGLASS_VISIBLE ?? "").trim().toLowerCase(),
+    );
+    const background = this.opts.background !== undefined ? this.opts.background : !envVisible;
 
     const nativesDir = minecraft.nativesDir;
     const jvmArgs: string[] = [
@@ -318,9 +330,10 @@ export class ManagedMinecraftClient {
       `-Dorg.lwjgl.system.SharedLibraryExtractPath=${path.join(nativesDir, "lwjgl")}`,
       `-Dio.netty.native.workdir=${path.join(nativesDir, "netty")}`,
       `-Dminecraft.launcher.brand=Spyglass`,
-      `-Dminecraft.launcher.version=0.2.0`,
+      `-Dminecraft.launcher.version=0.4.0`,
       `-Dspyglass.rpc.port=${this.rpcPort}`,
-      `-Dspyglass.background=${this.opts.background !== false ? "true" : "false"}`,
+      `-Dspyglass.background=${background ? "true" : "false"}`,
+      `-Dspyglass.parentPid=${process.pid}`,
     ];
 
     if (process.platform === "darwin") {
@@ -386,9 +399,21 @@ export class ManagedMinecraftClient {
     const proc = spawn(java.executable, fullArgs, {
       cwd: this.gameDir,
       stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: false,
+      windowsHide: true,
     });
     this.proc = proc;
+    if (proc.pid) {
+      registerManagedProcess(
+        {
+          pid: proc.pid,
+          role: "client",
+          parentPid: process.pid,
+          startedAt: new Date().toISOString(),
+          instanceDir: this.gameDir,
+        },
+        this.opts.paths,
+      );
+    }
 
     const pushLog = (chunk: Buffer, stream: "stdout" | "stderr") => {
       for (const line of chunk.toString("utf8").split(/\r?\n/)) {
@@ -410,7 +435,12 @@ export class ManagedMinecraftClient {
 
     const exitPromise = new Promise<never>((_, reject) => {
       proc.once("exit", (code, signal) => {
-        this.proc = null;
+        if (proc.pid) {
+          unregisterManagedProcess(proc.pid, this.opts.paths);
+        }
+        if (this.proc === proc) {
+          this.proc = null;
+        }
         reject(
           new Error(
             `Minecraft client exited early (code=${code}, signal=${signal}). Last logs:\n${this.logs.slice(-20).join("\n")}`,
@@ -419,8 +449,32 @@ export class ManagedMinecraftClient {
       });
     });
 
-    await Promise.race([this.rpc.connect(readyTimeoutMs), exitPromise]);
-    await Promise.race([this.rpc.call("ping", {}, 10_000), exitPromise]);
+    try {
+      await Promise.race([this.rpc.connect(readyTimeoutMs), exitPromise]);
+      await Promise.race([this.rpc.call("ping", {}, 10_000), exitPromise]);
+    } catch (err) {
+      await this.stop();
+      throw err;
+    }
+  }
+
+  forceKillSync(): void {
+    this.rpc.close();
+    if (!this.proc) return;
+    const proc = this.proc;
+    this.proc = null;
+    proc.stdout?.destroy();
+    proc.stderr?.destroy();
+    if (proc.pid) {
+      killProcessTreeSync(proc.pid);
+      unregisterManagedProcess(proc.pid, this.opts.paths);
+    } else {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+    }
   }
 
   async stop(): Promise<void> {
@@ -428,10 +482,7 @@ export class ManagedMinecraftClient {
     if (!this.proc) return;
     const proc = this.proc;
     this.proc = null;
-    proc.stdout?.destroy();
-    proc.stderr?.destroy();
-    proc.kill("SIGKILL");
-    await new Promise<void>((resolve) => {
+    const exitWait = new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, 3_000);
       timer.unref();
       proc.once("exit", () => {
@@ -439,5 +490,18 @@ export class ManagedMinecraftClient {
         resolve();
       });
     });
+    proc.stdout?.destroy();
+    proc.stderr?.destroy();
+    if (proc.pid) {
+      killProcessTreeSync(proc.pid);
+      unregisterManagedProcess(proc.pid, this.opts.paths);
+    } else {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+    }
+    await exitWait;
   }
 }

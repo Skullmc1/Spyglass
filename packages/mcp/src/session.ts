@@ -388,6 +388,8 @@ export interface StartSessionOptions {
   shaderPack?: string;
   width?: number;
   height?: number;
+  visible?: boolean;
+  idleTimeoutMs?: number;
 }
 
 export function resolveDefaultLensJar(
@@ -460,6 +462,16 @@ function buildStudioCommands(preset: "pedestal" | "plaza" | "dark_void", center:
   return cmds;
 }
 
+const DEFAULT_IDLE_TIMEOUT_MS = 180_000;
+
+function parseDefaultIdleTimeoutMs(): number {
+  const raw = process.env.SPYGLASS_IDLE_TIMEOUT_MS;
+  if (!raw) return DEFAULT_IDLE_TIMEOUT_MS;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_IDLE_TIMEOUT_MS;
+  return Math.floor(parsed);
+}
+
 export class SpyglassSessionManager {
   private env: ProvisionLoaderResult | null = null;
   private server: ManagedPaperServer | null = null;
@@ -479,6 +491,45 @@ export class SpyglassSessionManager {
   private instanceNameOverride?: string;
   private windowWidth?: number;
   private windowHeight?: number;
+  private windowVisible?: boolean;
+  private idleTimeoutMs: number;
+  private idleTimer: NodeJS.Timeout | null = null;
+  private activeOps = 0;
+
+  constructor(opts?: { idleTimeoutMs?: number }) {
+    this.idleTimeoutMs = opts?.idleTimeoutMs ?? parseDefaultIdleTimeoutMs();
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  private armIdleTimer(): void {
+    this.clearIdleTimer();
+    if (this.idleTimeoutMs <= 0 || this.activeOps > 0) return;
+    if (!this.client?.running && !this.server?.running) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (this.activeOps === 0 && (this.client?.running || this.server?.running)) {
+        void this.stop();
+      }
+    }, this.idleTimeoutMs);
+    this.idleTimer.unref();
+  }
+
+  private async withActivity<T>(fn: () => Promise<T>): Promise<T> {
+    this.activeOps += 1;
+    this.clearIdleTimer();
+    try {
+      return await fn();
+    } finally {
+      this.activeOps = Math.max(0, this.activeOps - 1);
+      this.armIdleTimer();
+    }
+  }
 
   get isActive(): boolean {
     if (this.loader === "paper") {
@@ -526,190 +577,207 @@ export class SpyglassSessionManager {
       modJars: this.modJars,
       resourcePacks: this.resourcePacks,
       shaderPack: this.shaderPackSpec ?? null,
+      visible: this.windowVisible ?? false,
+      idleAutoStopSec: this.idleTimeoutMs > 0 ? Math.round(this.idleTimeoutMs / 1000) : 0,
       serverErrorCount: this.getCapturedErrors().length,
     };
   }
 
   async start(opts: StartSessionOptions): Promise<SessionLifecycleResult> {
-    const loader: SpyglassLoader = opts.loader ?? "paper";
-    const mcVersion = opts.mcVersion ?? DEFAULT_MC_VERSION;
-    const shaderPackSpec = opts.shaderPack?.trim() || undefined;
-    const profile = shaderPackSpec ? "showcase" : (opts.profile ?? "verify");
-    const shaders = Boolean(shaderPackSpec || (opts.shaders && profile === "showcase"));
-    const clientLoader: "fabric" | "neoforge" = loader === "neoforge" ? "neoforge" : "fabric";
-    const resolvedLens = await ensureLensJar(getSpyglassPaths(), clientLoader, mcVersion, {
-      overridePath: opts.lensModJar,
-    });
-    const lensJar = resolvedLens.jarPath;
-
-    const resolvedPlugins = (opts.pluginJars ?? []).map((p) => path.resolve(p));
-    const resolvedMods = (opts.modJars ?? []).map((m) => path.resolve(m));
-    const resolvedResourcePacks = (opts.resourcePacks ?? []).map((r) => path.resolve(r));
-    for (const p of [...resolvedPlugins, ...resolvedMods, ...resolvedResourcePacks]) {
-      await fsp.access(p);
-    }
-
-    const sameResourcePacks =
-      this.resourcePacks.length === resolvedResourcePacks.length &&
-      this.resourcePacks.every((p, i) => p === resolvedResourcePacks[i]);
-
-    if (
-      loader === "paper" &&
-      this.loader === "paper" &&
-      this.client?.running &&
-      this.client.rpc.connected &&
-      this.mcVersion === mcVersion &&
-      this.profile === profile &&
-      this.shadersEnabled === shaders &&
-      this.shaderPackSpec === shaderPackSpec &&
-      sameResourcePacks &&
-      this.windowWidth === opts.width &&
-      this.windowHeight === opts.height &&
-      this.server
-    ) {
-      return this.deploy({
-        pluginJars: resolvedPlugins,
-        resetWorld: opts.resetWorld,
-        opPlayer: opts.opPlayer,
-      });
-    }
-
-    await this.stop();
-    this.loader = loader;
-    this.mcVersion = mcVersion;
-    this.pluginJars = resolvedPlugins;
-    this.modJars = resolvedMods;
-    this.resourcePacks = resolvedResourcePacks;
-    this.shaderPackSpec = shaderPackSpec;
-    this.username = opts.username ?? "SpyglassCam";
-    this.profile = profile;
-    this.shadersEnabled = shaders;
-    this.worldName = opts.worldName ?? "spyglass_test";
-    this.worldType = opts.worldType ?? "flat";
-    this.lensModJarOverride = opts.lensModJar;
-    this.instanceNameOverride = opts.instanceName;
-    this.windowWidth = opts.width;
-    this.windowHeight = opts.height;
-
-    this.env = await provisionForLoader(loader, { mcVersion });
-    const showcaseModJars: string[] = [];
-    const profileWarnings: string[] = [];
-    if (shaders) {
-      const sm = await provisionShowcaseMods(this.env.paths, mcVersion, clientLoader);
-      if (sm.sodiumJar) showcaseModJars.push(sm.sodiumJar);
-      if (sm.irisJar) showcaseModJars.push(sm.irisJar);
-      profileWarnings.push(...sm.warnings);
-    }
-
-    let resolvedShaderPackPath: string | undefined;
-    if (shaderPackSpec) {
-      const sp = await resolveShaderPack(this.env.paths, shaderPackSpec, mcVersion);
-      resolvedShaderPackPath = sp.path;
-    }
-
-    const verTag = mcVersion === DEFAULT_MC_VERSION ? "" : `-${mcVersion}`;
-    const instancePrefix = `${opts.instanceName ?? (profile === "showcase" ? "showcase" : "mcp")}${verTag}`;
-
-    if (loader === "paper") {
-      this.server = await ManagedPaperServer.create({
-        java: this.env.java,
-        paperJar: this.env.paper!.jarPath,
-        workDir: path.join(this.env.paths.instancesDir, `${instancePrefix}-paper`),
-        pluginJars: resolvedPlugins,
-        resetWorld: opts.resetWorld,
-      });
-
-      this.client = await ManagedMinecraftClient.create({
-        paths: this.env.paths,
-        java: this.env.java,
-        minecraft: this.env.minecraft,
-        loader: "fabric",
-        fabric: this.env.fabric!,
-        lensModJar: lensJar,
-        extraModJars: showcaseModJars,
-        resourcePacks: resolvedResourcePacks,
-        shaderPack: resolvedShaderPackPath,
-        width: opts.width,
-        height: opts.height,
-        username: this.username,
-        instanceName: `${instancePrefix}-client`,
-      });
-
-      const [serverStart] = await Promise.all([this.server.start(), this.client.start()]);
-      const conn = await this.client.rpc.call(
-        "connect",
-        { host: "127.0.0.1", port: this.server.port, timeoutMs: 30_000 },
-        35_000,
-      );
-
-      if (opts.opPlayer !== false) {
-        this.server.sendCommand(`op ${this.username}`);
+    return this.withActivity(async () => {
+      if (opts.idleTimeoutMs !== undefined) {
+        this.idleTimeoutMs = Math.max(0, Math.floor(opts.idleTimeoutMs));
       }
-      await this.client.rpc.call("wait_ready", { settleFrames: 4, timeoutMs: 20_000 }, 25_000);
+      const loader: SpyglassLoader = opts.loader ?? "paper";
+      const mcVersion = opts.mcVersion ?? DEFAULT_MC_VERSION;
+      const shaderPackSpec = opts.shaderPack?.trim() || undefined;
+      const profile = shaderPackSpec ? "showcase" : (opts.profile ?? "verify");
+      const shaders = Boolean(shaderPackSpec || (opts.shaders && profile === "showcase"));
+      const clientLoader: "fabric" | "neoforge" = loader === "neoforge" ? "neoforge" : "fabric";
+      const resolvedLens = await ensureLensJar(getSpyglassPaths(), clientLoader, mcVersion, {
+        overridePath: opts.lensModJar,
+      });
+      const lensJar = resolvedLens.jarPath;
 
-      return {
-        status: "ready",
-        loader,
-        mcVersion,
-        profile,
-        shadersEnabled: shaders && showcaseModJars.length > 0,
-        profileWarnings,
-        serverAddress: this.server.address,
-        startupSeconds: serverStart.startupSeconds ?? null,
-        playerName: conn.playerName,
-        pluginJars: resolvedPlugins,
-        modJars: [],
-        serverErrors: this.server.capturedErrors,
-      };
-    }
+      const resolvedPlugins = (opts.pluginJars ?? []).map((p) => path.resolve(p));
+      const resolvedMods = (opts.modJars ?? []).map((m) => path.resolve(m));
+      const resolvedResourcePacks = (opts.resourcePacks ?? []).map((r) => path.resolve(r));
+      for (const p of [...resolvedPlugins, ...resolvedMods, ...resolvedResourcePacks]) {
+        await fsp.access(p);
+      }
 
-    // Fabric or NeoForge singleplayer mod session
-    const tStart = Date.now();
-    this.client = await ManagedMinecraftClient.create({
-      paths: this.env.paths,
-      java: this.env.java,
-      minecraft: this.env.minecraft,
-      loader: clientLoader,
-      fabric: this.env.fabric,
-      neoforge: this.env.neoforge,
-      lensModJar: lensJar,
-      extraModJars: [...resolvedMods, ...showcaseModJars],
-      resourcePacks: resolvedResourcePacks,
-      shaderPack: resolvedShaderPackPath,
-      width: opts.width,
-      height: opts.height,
-      username: this.username,
-      instanceName: `${instancePrefix}-${clientLoader}`,
+      const sameResourcePacks =
+        this.resourcePacks.length === resolvedResourcePacks.length &&
+        this.resourcePacks.every((p, i) => p === resolvedResourcePacks[i]);
+
+      if (
+        loader === "paper" &&
+        this.loader === "paper" &&
+        this.client?.running &&
+        this.client.rpc.connected &&
+        this.mcVersion === mcVersion &&
+        this.profile === profile &&
+        this.shadersEnabled === shaders &&
+        this.shaderPackSpec === shaderPackSpec &&
+        sameResourcePacks &&
+        this.windowWidth === opts.width &&
+        this.windowHeight === opts.height &&
+        this.windowVisible === opts.visible &&
+        this.server
+      ) {
+        return this.deploy({
+          pluginJars: resolvedPlugins,
+          resetWorld: opts.resetWorld,
+          opPlayer: opts.opPlayer,
+        });
+      }
+
+      await this.stop();
+      this.loader = loader;
+      this.mcVersion = mcVersion;
+      this.pluginJars = resolvedPlugins;
+      this.modJars = resolvedMods;
+      this.resourcePacks = resolvedResourcePacks;
+      this.shaderPackSpec = shaderPackSpec;
+      this.username = opts.username ?? "SpyglassCam";
+      this.profile = profile;
+      this.shadersEnabled = shaders;
+      this.worldName = opts.worldName ?? "spyglass_test";
+      this.worldType = opts.worldType ?? "flat";
+      this.lensModJarOverride = opts.lensModJar;
+      this.instanceNameOverride = opts.instanceName;
+      this.windowWidth = opts.width;
+      this.windowHeight = opts.height;
+      this.windowVisible = opts.visible;
+
+      this.env = await provisionForLoader(loader, { mcVersion });
+      const showcaseModJars: string[] = [];
+      const profileWarnings: string[] = [];
+      if (shaders) {
+        const sm = await provisionShowcaseMods(this.env.paths, mcVersion, clientLoader);
+        if (sm.sodiumJar) showcaseModJars.push(sm.sodiumJar);
+        if (sm.irisJar) showcaseModJars.push(sm.irisJar);
+        profileWarnings.push(...sm.warnings);
+      }
+
+      let resolvedShaderPackPath: string | undefined;
+      if (shaderPackSpec) {
+        const sp = await resolveShaderPack(this.env.paths, shaderPackSpec, mcVersion);
+        resolvedShaderPackPath = sp.path;
+      }
+
+      const verTag = mcVersion === DEFAULT_MC_VERSION ? "" : `-${mcVersion}`;
+      const instancePrefix = `${opts.instanceName ?? (profile === "showcase" ? "showcase" : "mcp")}${verTag}`;
+      const background = opts.visible !== undefined ? !opts.visible : undefined;
+
+      try {
+        if (loader === "paper") {
+          this.server = await ManagedPaperServer.create({
+            java: this.env.java,
+            paperJar: this.env.paper!.jarPath,
+            workDir: path.join(this.env.paths.instancesDir, `${instancePrefix}-paper`),
+            pluginJars: resolvedPlugins,
+            resetWorld: opts.resetWorld,
+          });
+
+          this.client = await ManagedMinecraftClient.create({
+            paths: this.env.paths,
+            java: this.env.java,
+            minecraft: this.env.minecraft,
+            loader: "fabric",
+            fabric: this.env.fabric!,
+            lensModJar: lensJar,
+            extraModJars: showcaseModJars,
+            resourcePacks: resolvedResourcePacks,
+            shaderPack: resolvedShaderPackPath,
+            width: opts.width,
+            height: opts.height,
+            background,
+            username: this.username,
+            instanceName: `${instancePrefix}-client`,
+          });
+
+          const [serverStart] = await Promise.all([this.server.start(), this.client.start()]);
+          const conn = await this.client.rpc.call(
+            "connect",
+            { host: "127.0.0.1", port: this.server.port, timeoutMs: 30_000 },
+            35_000,
+          );
+
+          if (opts.opPlayer !== false) {
+            this.server.sendCommand(`op ${this.username}`);
+          }
+          await this.client.rpc.call("wait_ready", { settleFrames: 4, timeoutMs: 20_000 }, 25_000);
+
+          return {
+            status: "ready",
+            loader,
+            mcVersion,
+            profile,
+            shadersEnabled: shaders && showcaseModJars.length > 0,
+            profileWarnings,
+            serverAddress: this.server.address,
+            startupSeconds: serverStart.startupSeconds ?? null,
+            playerName: conn.playerName,
+            pluginJars: resolvedPlugins,
+            modJars: [],
+            serverErrors: this.server.capturedErrors,
+          };
+        }
+
+        // Fabric or NeoForge singleplayer mod session
+        const tStart = Date.now();
+        this.client = await ManagedMinecraftClient.create({
+          paths: this.env.paths,
+          java: this.env.java,
+          minecraft: this.env.minecraft,
+          loader: clientLoader,
+          fabric: this.env.fabric,
+          neoforge: this.env.neoforge,
+          lensModJar: lensJar,
+          extraModJars: [...resolvedMods, ...showcaseModJars],
+          resourcePacks: resolvedResourcePacks,
+          shaderPack: resolvedShaderPackPath,
+          width: opts.width,
+          height: opts.height,
+          background,
+          username: this.username,
+          instanceName: `${instancePrefix}-${clientLoader}`,
+        });
+
+        await this.client.start(90_000);
+        const sp = await this.client.rpc.call(
+          "open_singleplayer",
+          {
+            worldName: this.worldName,
+            flat: this.worldType !== "normal",
+            reset: opts.resetWorld ?? true,
+            timeoutMs: 60_000,
+          },
+          65_000,
+        );
+        await this.client.rpc.call("wait_ready", { settleFrames: 4, timeoutMs: 25_000 }, 30_000);
+
+        return {
+          status: "ready",
+          loader,
+          mcVersion,
+          profile,
+          shadersEnabled: shaders && showcaseModJars.length > 0,
+          profileWarnings,
+          serverAddress: null,
+          worldName: sp.worldName,
+          startupSeconds: Number(((Date.now() - tStart) / 1000).toFixed(2)),
+          playerName: sp.playerName,
+          pluginJars: [],
+          modJars: resolvedMods,
+          serverErrors: this.client.capturedErrors,
+        };
+      } catch (err) {
+        await this.stop();
+        throw err;
+      }
     });
-
-    await this.client.start(90_000);
-    const sp = await this.client.rpc.call(
-      "open_singleplayer",
-      {
-        worldName: this.worldName,
-        flat: this.worldType !== "normal",
-        reset: opts.resetWorld ?? true,
-        timeoutMs: 60_000,
-      },
-      65_000,
-    );
-    await this.client.rpc.call("wait_ready", { settleFrames: 4, timeoutMs: 25_000 }, 30_000);
-
-    return {
-      status: "ready",
-      loader,
-      mcVersion,
-      profile,
-      shadersEnabled: shaders && showcaseModJars.length > 0,
-      profileWarnings,
-      serverAddress: null,
-      worldName: sp.worldName,
-      startupSeconds: Number(((Date.now() - tStart) / 1000).toFixed(2)),
-      playerName: sp.playerName,
-      pluginJars: [],
-      modJars: resolvedMods,
-      serverErrors: this.client.capturedErrors,
-    };
   }
 
   async deploy(opts: {
@@ -718,80 +786,92 @@ export class SpyglassSessionManager {
     resetWorld?: boolean;
     opPlayer?: boolean;
   }): Promise<SessionLifecycleResult> {
-    if (!this.client || !this.client.running) {
-      throw new Error("No active Spyglass session. Call spyglass_session(action='start') first.");
-    }
+    return this.withActivity(async () => {
+      if (!this.client || !this.client.running) {
+        throw new Error("No active Spyglass session. Call spyglass_session(action='start') first.");
+      }
 
-    if (this.loader !== "paper") {
-      const nextMods = opts.modJars
-        ? opts.modJars.map((m) => path.resolve(m))
-        : this.modJars;
-      const res = await this.start({
+      if (this.loader !== "paper") {
+        const nextMods = opts.modJars
+          ? opts.modJars.map((m) => path.resolve(m))
+          : this.modJars;
+        const res = await this.start({
+          loader: this.loader,
+          modJars: nextMods,
+          mcVersion: this.mcVersion,
+          lensModJar: this.lensModJarOverride,
+          resetWorld: opts.resetWorld ?? true,
+          worldName: this.worldName,
+          worldType: this.worldType,
+          username: this.username,
+          instanceName: this.instanceNameOverride,
+          profile: this.profile,
+          shaders: this.shadersEnabled,
+          resourcePacks: this.resourcePacks,
+          shaderPack: this.shaderPackSpec,
+          width: this.windowWidth,
+          height: this.windowHeight,
+          visible: this.windowVisible,
+        });
+        return { ...res, status: "reloaded" };
+      }
+
+      if (!this.server) {
+        throw new Error("No active Paper server in session. Call spyglass_session(action='start') first.");
+      }
+      const nextPlugins = opts.pluginJars
+        ? opts.pluginJars.map((p) => path.resolve(p))
+        : this.pluginJars;
+      for (const p of nextPlugins) {
+        await fsp.access(p);
+      }
+      this.pluginJars = nextPlugins;
+
+      await this.client.rpc.call("disconnect", {});
+      const restartInfo = await this.server.restart(nextPlugins);
+      const conn = await this.client.rpc.call(
+        "connect",
+        { host: "127.0.0.1", port: this.server.port, timeoutMs: 30_000 },
+        35_000,
+      );
+      if (opts.opPlayer !== false) {
+        this.server.sendCommand(`op ${this.username}`);
+      }
+      await this.client.rpc.call("wait_ready", { settleFrames: 4, timeoutMs: 20_000 }, 25_000);
+
+      return {
+        status: "reloaded",
         loader: this.loader,
-        modJars: nextMods,
         mcVersion: this.mcVersion,
-        lensModJar: this.lensModJarOverride,
-        resetWorld: opts.resetWorld ?? true,
-        worldName: this.worldName,
-        worldType: this.worldType,
-        username: this.username,
-        instanceName: this.instanceNameOverride,
         profile: this.profile,
-        shaders: this.shadersEnabled,
-        resourcePacks: this.resourcePacks,
-        shaderPack: this.shaderPackSpec,
-        width: this.windowWidth,
-        height: this.windowHeight,
-      });
-      return { ...res, status: "reloaded" };
-    }
-
-    if (!this.server) {
-      throw new Error("No active Paper server in session. Call spyglass_session(action='start') first.");
-    }
-    const nextPlugins = opts.pluginJars
-      ? opts.pluginJars.map((p) => path.resolve(p))
-      : this.pluginJars;
-    for (const p of nextPlugins) {
-      await fsp.access(p);
-    }
-    this.pluginJars = nextPlugins;
-
-    await this.client.rpc.call("disconnect", {});
-    const restartInfo = await this.server.restart(nextPlugins);
-    const conn = await this.client.rpc.call(
-      "connect",
-      { host: "127.0.0.1", port: this.server.port, timeoutMs: 30_000 },
-      35_000,
-    );
-    if (opts.opPlayer !== false) {
-      this.server.sendCommand(`op ${this.username}`);
-    }
-    await this.client.rpc.call("wait_ready", { settleFrames: 4, timeoutMs: 20_000 }, 25_000);
-
-    return {
-      status: "reloaded",
-      loader: this.loader,
-      mcVersion: this.mcVersion,
-      profile: this.profile,
-      serverAddress: this.server.address,
-      startupSeconds: restartInfo.startupSeconds ?? null,
-      playerName: conn.playerName,
-      pluginJars: nextPlugins,
-      modJars: [],
-      serverErrors: this.server.capturedErrors,
-    };
+        serverAddress: this.server.address,
+        startupSeconds: restartInfo.startupSeconds ?? null,
+        playerName: conn.playerName,
+        pluginJars: nextPlugins,
+        modJars: [],
+        serverErrors: this.server.capturedErrors,
+      };
+    });
   }
 
   async inspect(): Promise<{ state: ClientState; serverErrors: string[]; lintFindings: LintFinding[] }> {
-    this.assertReady();
-    const state = await this.client!.rpc.call("get_state", {});
-    const serverErrors = this.getCapturedErrors();
-    const lintFindings = lintClientState(state, serverErrors);
-    return { state, serverErrors, lintFindings };
+    return this.withActivity(async () => {
+      this.assertReady();
+      const state = await this.client!.rpc.call("get_state", {});
+      const serverErrors = this.getCapturedErrors();
+      const lintFindings = lintClientState(state, serverErrors);
+      return { state, serverErrors, lintFindings };
+    });
   }
 
   async runActions(
+    rawActions: RunActionInput[],
+    options?: { outputDir?: string; chatStartIndex?: number },
+  ): Promise<RunBatchResult> {
+    return this.withActivity(() => this.runActionsInner(rawActions, options));
+  }
+
+  private async runActionsInner(
     rawActions: RunActionInput[],
     options?: { outputDir?: string; chatStartIndex?: number },
   ): Promise<RunBatchResult> {
@@ -1541,7 +1621,16 @@ export class SpyglassSessionManager {
     };
   }
 
+  forceKillSync(): void {
+    this.clearIdleTimer();
+    this.client?.forceKillSync();
+    this.server?.forceKillSync();
+    this.client = null;
+    this.server = null;
+  }
+
   async stop(): Promise<void> {
+    this.clearIdleTimer();
     await Promise.allSettled([this.client?.stop(), this.server?.stop()]);
     this.client = null;
     this.server = null;

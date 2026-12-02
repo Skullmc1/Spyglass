@@ -2,7 +2,15 @@ import { ChildProcess, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { findFreePort, JavaInfo } from "@spyglass/runtime";
+import {
+  findFreePort,
+  getSpyglassPaths,
+  JavaInfo,
+  killProcessTreeSync,
+  reapOrphanedProcesses,
+  registerManagedProcess,
+  unregisterManagedProcess,
+} from "@spyglass/runtime";
 import { parseServerLogLine } from "./log-parser.js";
 
 export interface PaperServerOptions {
@@ -127,6 +135,8 @@ export class ManagedPaperServer extends EventEmitter {
     if (this.running) {
       return {};
     }
+    const paths = getSpyglassPaths();
+    reapOrphanedProcesses(paths);
     await this.prepareWorkspace();
     this.ready = false;
     this.errors.length = 0;
@@ -144,11 +154,25 @@ export class ManagedPaperServer extends EventEmitter {
     const proc = spawn(this.opts.java.executable, args, {
       cwd: this.workDir,
       stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
     });
     this.proc = proc;
+    if (proc.pid) {
+      registerManagedProcess(
+        {
+          pid: proc.pid,
+          role: "server",
+          parentPid: process.pid,
+          startedAt: new Date().toISOString(),
+          instanceDir: this.workDir,
+        },
+        paths,
+      );
+    }
 
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
+        this.forceKillSync();
         reject(
           new Error(
             `Paper server did not become ready within ${timeoutMs}ms. Last logs:\n${this.logs.slice(-25).join("\n")}`,
@@ -186,7 +210,12 @@ export class ManagedPaperServer extends EventEmitter {
       proc.stdout?.on("data", handleChunk);
       proc.stderr?.on("data", handleChunk);
       proc.once("exit", (code, signal) => {
-        this.proc = null;
+        if (proc.pid) {
+          unregisterManagedProcess(proc.pid, paths);
+        }
+        if (this.proc === proc) {
+          this.proc = null;
+        }
         const wasReady = this.ready;
         this.ready = false;
         this.emit("exit", code, signal);
@@ -218,9 +247,30 @@ export class ManagedPaperServer extends EventEmitter {
     return this.start(timeoutMs);
   }
 
+  forceKillSync(): void {
+    if (!this.proc) return;
+    const proc = this.proc;
+    this.proc = null;
+    this.ready = false;
+    proc.stdin?.destroy();
+    proc.stdout?.destroy();
+    proc.stderr?.destroy();
+    if (proc.pid) {
+      killProcessTreeSync(proc.pid);
+      unregisterManagedProcess(proc.pid, getSpyglassPaths());
+    } else {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   async stop(): Promise<void> {
     if (!this.proc) return;
     const proc = this.proc;
+    const pid = proc.pid;
     try {
       proc.stdin?.write("stop\n");
     } catch {
@@ -229,13 +279,17 @@ export class ManagedPaperServer extends EventEmitter {
 
     await new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
-        try {
-          proc.kill("SIGKILL");
-        } catch {
-          // ignore
+        if (pid) {
+          killProcessTreeSync(pid);
+        } else {
+          try {
+            proc.kill("SIGKILL");
+          } catch {
+            // ignore
+          }
         }
         resolve();
-      }, 10_000);
+      }, 8_000);
       timer.unref();
       proc.once("exit", () => {
         clearTimeout(timer);
@@ -245,7 +299,12 @@ export class ManagedPaperServer extends EventEmitter {
     proc.stdin?.destroy();
     proc.stdout?.destroy();
     proc.stderr?.destroy();
-    this.proc = null;
+    if (pid) {
+      unregisterManagedProcess(pid, getSpyglassPaths());
+    }
+    if (this.proc === proc) {
+      this.proc = null;
+    }
     this.ready = false;
   }
 }

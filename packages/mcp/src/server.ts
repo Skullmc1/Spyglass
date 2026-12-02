@@ -15,7 +15,7 @@ export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) 
 
   server.tool(
     "spyglass_session",
-    "Start, deploy/reload, check status, or stop a local Minecraft 26.3 visual verification session (Paper plugins, Fabric mods, or NeoForge mods).",
+    "Start, deploy/reload, check status, or stop a local Minecraft (26.3 or 1.21.x) visual verification session (Paper plugins, Fabric mods, or NeoForge mods). Runs invisibly in the background by default (set visible=true to show the window). Always call action='stop' when done; idle sessions also auto-stop after 3 minutes.",
     {
       action: z.enum(["start", "deploy", "reload", "status", "stop"]),
       loader: z
@@ -42,6 +42,14 @@ export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) 
       worldType: z.enum(["flat", "normal"]).optional().describe("Singleplayer world generator ('flat' default or 'normal')"),
       width: z.number().int().min(320).max(3840).optional().describe("Client window width in pixels (default 1280; e.g. 1920 for 1080p trailers)"),
       height: z.number().int().min(240).max(2160).optional().describe("Client window height in pixels (default 720; e.g. 1080 for 1080p trailers)"),
+      visible: z.boolean().optional().describe("Show the Minecraft window on screen (default false — runs invisibly in the background)"),
+      idleTimeoutSec: z
+        .number()
+        .int()
+        .min(0)
+        .max(3600)
+        .optional()
+        .describe("Auto-stop idle session after N seconds of inactivity (default 180; 0 disables)"),
       opPlayer: z.boolean().optional().describe("Whether to op the SpyglassCam test player on Paper (default true)"),
     },
     async (args) => {
@@ -79,6 +87,8 @@ export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) 
               worldType: args.worldType,
               width: args.width,
               height: args.height,
+              visible: args.visible,
+              idleTimeoutMs: args.idleTimeoutSec !== undefined ? args.idleTimeoutSec * 1000 : undefined,
               opPlayer: args.opPlayer,
             });
             return {
@@ -249,19 +259,24 @@ export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) 
 
   server.tool(
     "spyglass_run_shotfile",
-    "Execute a declarative spyglass.yaml shotfile (all scenes, lint assertions, and golden baseline visual diffs), reusing the active warm session when available.",
+    "Execute a declarative spyglass.yaml shotfile (all scenes, lint assertions, and golden baseline visual diffs). Reuses an active warm session if one is already running, or starts and automatically stops a temporary background session when finished.",
     {
       shotfilePath: z.string().min(1),
       updateBaselines: z.boolean().optional(),
       onlyScenes: z.array(z.string()).optional(),
       redeploy: z.boolean().optional(),
+      keepSessionOpen: z
+        .boolean()
+        .optional()
+        .describe("Keep the session running after the shotfile finishes (defaults to true only if a session was already active beforehand)"),
     },
     async (args) => {
       try {
+        const hadActiveSession = manager.isActive;
         const res = await runShotfile(args.shotfilePath, {
           manager,
           updateBaselines: args.updateBaselines,
-          keepSessionOpen: true,
+          keepSessionOpen: args.keepSessionOpen ?? hadActiveSession,
           onlyScenes: args.onlyScenes,
           redeploy: args.redeploy,
         });
@@ -529,13 +544,42 @@ export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) 
 
 export async function runStdioMcpServer(): Promise<void> {
   const { server, manager } = createSpyglassMcpServer();
-  const cleanup = async () => {
-    await manager.stop();
-    process.exit(0);
+  let shuttingDown = false;
+
+  const cleanup = async (exitCode = 0) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const hardExit = setTimeout(() => {
+      manager.forceKillSync();
+      process.exit(exitCode);
+    }, 6_000);
+    hardExit.unref();
+    try {
+      await manager.stop();
+    } catch {
+      manager.forceKillSync();
+    } finally {
+      clearTimeout(hardExit);
+      process.exit(exitCode);
+    }
   };
-  process.once("SIGINT", () => void cleanup());
-  process.once("SIGTERM", () => void cleanup());
+
+  process.once("SIGINT", () => void cleanup(0));
+  process.once("SIGTERM", () => void cleanup(0));
+  process.once("SIGHUP", () => void cleanup(0));
+  process.once("beforeExit", () => void cleanup(0));
+  process.once("exit", () => {
+    manager.forceKillSync();
+  });
+  process.stdin.once("end", () => void cleanup(0));
+  process.stdin.once("close", () => void cleanup(0));
 
   const transport = new StdioServerTransport();
+  transport.onclose = () => {
+    void cleanup(0);
+  };
+  server.server.onclose = () => {
+    void cleanup(0);
+  };
   await server.connect(transport);
 }
