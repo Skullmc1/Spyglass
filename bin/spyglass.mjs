@@ -1708,6 +1708,7 @@ import os3 from "node:os";
 import path3 from "node:path";
 var DEFAULT_MC_VERSION = "26.3";
 var SPYGLASS_GITHUB_REPO = "Skullmc1/Spyglass";
+var DEFAULT_LENS_RELEASE_TAG = "v0.4.1";
 var MIN_JAVA_MAJOR = 25;
 function resolveLensTargetVersion(mcVersion) {
   const parts = mcVersion.split(".").map((n) => Number.parseInt(n, 10));
@@ -2665,7 +2666,7 @@ async function ensureLensJar(paths, loader = "fabric", mcVersion = DEFAULT_MC_VE
     }
   }
   const repo = options?.releaseRepo ?? process.env.SPYGLASS_RELEASE_REPO ?? SPYGLASS_GITHUB_REPO;
-  const requestedTag = options?.releaseTag ?? process.env.SPYGLASS_LENS_TAG ?? "latest";
+  const requestedTag = options?.releaseTag ?? process.env.SPYGLASS_LENS_TAG ?? DEFAULT_LENS_RELEASE_TAG;
   if (!options?.forceRefresh) {
     const cached = findCachedLensJar(paths, loader, mcVersion, requestedTag);
     if (cached && await verifyFile(cached.jarPath, { sha256: cached.sha256 })) {
@@ -2682,11 +2683,23 @@ async function ensureLensJar(paths, loader = "fabric", mcVersion = DEFAULT_MC_VE
   try {
     release = await fetchJson(apiUrl, 2e4);
   } catch (err) {
-    const target = resolveLensTargetVersion(mcVersion);
-    const isDefaultLine = target === DEFAULT_MC_VERSION || target.startsWith("26.");
-    const versionSuffix = isDefaultLine ? "" : `-${target}`;
-    const modProject = loader === "neoforge" ? `mods/lens-neoforge${versionSuffix}` : `mods/lens${versionSuffix}`;
-    throw new Error(`Could not find local ${assetName} and failed to fetch GitHub Release from ${apiUrl}: ${err instanceof Error ? err.message : String(err)}. Build locally with "./${modProject}/gradlew -p ${modProject} build" or set ${envKey}.`);
+    if (requestedTag !== "latest" && !options?.releaseTag && !process.env.SPYGLASS_LENS_TAG) {
+      try {
+        release = await fetchJson(`https://api.github.com/repos/${repo}/releases/latest`, 2e4);
+      } catch {
+        const target = resolveLensTargetVersion(mcVersion);
+        const isDefaultLine = target === DEFAULT_MC_VERSION || target.startsWith("26.");
+        const versionSuffix = isDefaultLine ? "" : `-${target}`;
+        const modProject = loader === "neoforge" ? `mods/lens-neoforge${versionSuffix}` : `mods/lens${versionSuffix}`;
+        throw new Error(`Could not find local ${assetName} and failed to fetch GitHub Release from ${apiUrl}: ${err instanceof Error ? err.message : String(err)}. Build locally with "./${modProject}/gradlew -p ${modProject} build" or set ${envKey}.`);
+      }
+    } else {
+      const target = resolveLensTargetVersion(mcVersion);
+      const isDefaultLine = target === DEFAULT_MC_VERSION || target.startsWith("26.");
+      const versionSuffix = isDefaultLine ? "" : `-${target}`;
+      const modProject = loader === "neoforge" ? `mods/lens-neoforge${versionSuffix}` : `mods/lens${versionSuffix}`;
+      throw new Error(`Could not find local ${assetName} and failed to fetch GitHub Release from ${apiUrl}: ${err instanceof Error ? err.message : String(err)}. Build locally with "./${modProject}/gradlew -p ${modProject} build" or set ${envKey}.`);
+    }
   }
   const jarAsset = release.assets.find((a) => a.name === assetName);
   if (!jarAsset) {
@@ -3110,7 +3123,7 @@ var ManagedMinecraftClient = class _ManagedMinecraftClient {
       `-Dorg.lwjgl.system.SharedLibraryExtractPath=${path12.join(nativesDir, "lwjgl")}`,
       `-Dio.netty.native.workdir=${path12.join(nativesDir, "netty")}`,
       `-Dminecraft.launcher.brand=Spyglass`,
-      `-Dminecraft.launcher.version=0.4.0`,
+      `-Dminecraft.launcher.version=0.4.1`,
       `-Dspyglass.rpc.port=${this.rpcPort}`,
       `-Dspyglass.background=${background ? "true" : "false"}`,
       `-Dspyglass.parentPid=${process.pid}`
@@ -5249,7 +5262,7 @@ import { z as z5 } from "zod";
 function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
   const server = new McpServer({
     name: "spyglass",
-    version: "0.4.0"
+    version: "0.4.1"
   });
   server.tool("spyglass_session", "Start, deploy/reload, check status, or stop a local Minecraft (26.3 or 1.21.x) visual verification session (Paper plugins, Fabric mods, or NeoForge mods). Runs invisibly in the background by default (set visible=true to show the window). Always call action='stop' when done; idle sessions also auto-stop after 3 minutes.", {
     action: z5.enum(["start", "deploy", "reload", "status", "stop"]),

@@ -10,7 +10,7 @@ import { runShotfile } from "./shotfile.js";
 export function createSpyglassMcpServer(manager = new SpyglassSessionManager()) {
   const server = new McpServer({
     name: "spyglass",
-    version: "0.4.0",
+    version: "0.4.1",
   });
 
   server.tool(

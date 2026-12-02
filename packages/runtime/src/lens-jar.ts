@@ -3,7 +3,13 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { downloadFile, fetchJson, verifyFile } from "./download.js";
-import { DEFAULT_MC_VERSION, resolveLensTargetVersion, SPYGLASS_GITHUB_REPO, SpyglassPaths } from "./paths.js";
+import {
+  DEFAULT_LENS_RELEASE_TAG,
+  DEFAULT_MC_VERSION,
+  resolveLensTargetVersion,
+  SPYGLASS_GITHUB_REPO,
+  SpyglassPaths,
+} from "./paths.js";
 
 export type LensClientLoader = "fabric" | "neoforge";
 
@@ -195,7 +201,7 @@ export async function ensureLensJar(
   }
 
   const repo = options?.releaseRepo ?? process.env.SPYGLASS_RELEASE_REPO ?? SPYGLASS_GITHUB_REPO;
-  const requestedTag = options?.releaseTag ?? process.env.SPYGLASS_LENS_TAG ?? "latest";
+  const requestedTag = options?.releaseTag ?? process.env.SPYGLASS_LENS_TAG ?? DEFAULT_LENS_RELEASE_TAG;
 
   if (!options?.forceRefresh) {
     const cached = findCachedLensJar(paths, loader, mcVersion, requestedTag);
@@ -209,7 +215,7 @@ export async function ensureLensJar(
     }
   }
 
-  // Fetch from GitHub Releases
+  // Fetch from GitHub Releases (fall back to releases/latest if a pinned tag isn't published yet)
   const apiUrl =
     requestedTag === "latest"
       ? `https://api.github.com/repos/${repo}/releases/latest`
@@ -219,13 +225,30 @@ export async function ensureLensJar(
   try {
     release = await fetchJson<GitHubReleaseResponse>(apiUrl, 20_000);
   } catch (err) {
-    const target = resolveLensTargetVersion(mcVersion);
-    const isDefaultLine = target === DEFAULT_MC_VERSION || target.startsWith("26.");
-    const versionSuffix = isDefaultLine ? "" : `-${target}`;
-    const modProject = loader === "neoforge" ? `mods/lens-neoforge${versionSuffix}` : `mods/lens${versionSuffix}`;
-    throw new Error(
-      `Could not find local ${assetName} and failed to fetch GitHub Release from ${apiUrl}: ${err instanceof Error ? err.message : String(err)}. Build locally with "./${modProject}/gradlew -p ${modProject} build" or set ${envKey}.`,
-    );
+    if (requestedTag !== "latest" && !options?.releaseTag && !process.env.SPYGLASS_LENS_TAG) {
+      try {
+        release = await fetchJson<GitHubReleaseResponse>(
+          `https://api.github.com/repos/${repo}/releases/latest`,
+          20_000,
+        );
+      } catch {
+        const target = resolveLensTargetVersion(mcVersion);
+        const isDefaultLine = target === DEFAULT_MC_VERSION || target.startsWith("26.");
+        const versionSuffix = isDefaultLine ? "" : `-${target}`;
+        const modProject = loader === "neoforge" ? `mods/lens-neoforge${versionSuffix}` : `mods/lens${versionSuffix}`;
+        throw new Error(
+          `Could not find local ${assetName} and failed to fetch GitHub Release from ${apiUrl}: ${err instanceof Error ? err.message : String(err)}. Build locally with "./${modProject}/gradlew -p ${modProject} build" or set ${envKey}.`,
+        );
+      }
+    } else {
+      const target = resolveLensTargetVersion(mcVersion);
+      const isDefaultLine = target === DEFAULT_MC_VERSION || target.startsWith("26.");
+      const versionSuffix = isDefaultLine ? "" : `-${target}`;
+      const modProject = loader === "neoforge" ? `mods/lens-neoforge${versionSuffix}` : `mods/lens${versionSuffix}`;
+      throw new Error(
+        `Could not find local ${assetName} and failed to fetch GitHub Release from ${apiUrl}: ${err instanceof Error ? err.message : String(err)}. Build locally with "./${modProject}/gradlew -p ${modProject} build" or set ${envKey}.`,
+      );
+    }
   }
 
   const jarAsset = release.assets.find((a) => a.name === assetName);

@@ -139,13 +139,13 @@ describe("@spyglass/runtime", () => {
     const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "spyglass-lens-cache-"));
     try {
       const paths = getSpyglassPaths(tmpRoot);
-      const fakeJar = path.join(paths.lensDir, "v0.2.0", "spyglass-lens-fabric-26.3.jar");
+      const fakeJar = path.join(paths.lensDir, "v0.4.1", "spyglass-lens-fabric-26.3.jar");
       await fsp.mkdir(path.dirname(fakeJar), { recursive: true });
       await fsp.writeFile(fakeJar, Buffer.from("PK\x03\x04dummy-jar"));
 
       const cached = findCachedLensJar(paths, "fabric", "26.3");
       expect(cached?.jarPath).toBe(fakeJar);
-      expect(cached?.releaseTag).toBe("v0.2.0");
+      expect(cached?.releaseTag).toBe("v0.4.1");
 
       const resolvedCached = await ensureLensJar(paths, "fabric", "26.3", { preferRelease: true });
       expect(resolvedCached.source).toBe("release_cache");
